@@ -1,0 +1,29 @@
+name: Billing contract regression tests
+on:
+  push:
+    paths:
+      - 'docs/billing/**'
+      - 'tests/billing-contract.test.cjs'
+      - 'tests/fixtures/billing/**'
+      - 'billing/**'
+      - '.github/workflows/billing-contract.yml'
+  pull_request:
+    paths:
+      - 'docs/billing/**'
+      - 'tests/billing-contract.test.cjs'
+      - 'tests/fixtures/billing/**'
+      - 'billing/**'
+      - '.github/workflows/billing-contract.yml'
+permissions:
+  contents: read
+jobs:
+  billing-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test tests/billing-contract.test.cjs tests/account-ids.test.cjs tests/account-loading.test.cjs tests/crm-append.test.cjs
