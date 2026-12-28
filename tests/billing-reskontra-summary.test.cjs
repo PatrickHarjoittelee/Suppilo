@@ -49,3 +49,15 @@ test('reskontra.summary ei roolisuojattu (sama perustelu kuin account.summary)',
   assert.equal(r.ok, true);
   billingClient.setActorRoles(null);
 });
+
+test('reskontra.summary.unallocated_payments listaa vain osittain/kokonaan kohdistamattomat maksut', async () => {
+  const { tables, crm } = freshFixture();
+  billingClient.useMockFixture(tables, crm);
+  // PM-TEST on jo kokonaan kohdistettu fixturessa -> ei saa näkyä.
+  let r = await billingClient.call('reskontra.summary', {});
+  assert.equal(r.data.unallocated_payments.length, 0);
+  await billingClient.call('payments.import', { source: 'S', transactions: [{ external_account_key: 'X', external_transaction_id: 'NEW-1', amount_cents: 777, booking_date: '2027-01-20', reference: 'EI-TASMAA' }] });
+  r = await billingClient.call('reskontra.summary', {});
+  assert.equal(r.data.unallocated_payments.length, 1);
+  assert.equal(r.data.unallocated_payments[0].remaining_cents, 777);
+});
