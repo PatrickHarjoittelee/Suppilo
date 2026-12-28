@@ -71,11 +71,23 @@ function runBillingSmokeTest_(){
   return summary;
 }
 
+// The Apps Script editor hides names ending in underscore. This deliberately
+// visible wrapper is usable only with the explicit one-shot owner TEST flag.
+// A web view is disabled while armed; no trigger or public deployment.
+function runBillingSmokeTest(){
+  const props=PropertiesService.getScriptProperties(),owner=props.getProperty('BILLING_TEST_OWNER');
+  const actor=Session.getActiveUser().getEmail();
+  if(!actor||!owner||actor.toLowerCase()!==owner.toLowerCase())billingFail_('FORBIDDEN','Vain testinomistaja');
+  if(props.getProperty('BILLING_TEST_SMOKE_ENABLED')!=='true')billingFail_('CONFIG_MISMATCH','Manuaalista testiajoa ei ole sallittu');
+  try{return runBillingSmokeTest_();}finally{props.setProperty('BILLING_TEST_SMOKE_ENABLED','false');}
+}
+
 // A read-only private HtmlService check page for this TEST project. Do not
 // deploy publicly; identity comes from the authenticated Google session.
 function doGet(){
   const cfg=billingConfig_(),actor=Session.getActiveUser().getEmail().toLowerCase();
   if(!actor||actor!==cfg.owner)billingFail_('FORBIDDEN','Vain testinomistaja');
+  if(PropertiesService.getScriptProperties().getProperty('BILLING_TEST_SMOKE_ENABLED')==='true')billingFail_('CONFIG_MISMATCH','Manuaalinen testiajo käynnissä');
   return HtmlService.createTemplateFromFile('SmokeConsole').evaluate().setTitle('Suppilo – TEST-laskutus');
 }
 function includeBillingClient_(){
