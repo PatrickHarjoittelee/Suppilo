@@ -59,3 +59,41 @@ exports.create/get ja tilien yli rajattu invoices.list puuttuvat vielä
 varsinaisesta billingRpc-palvelusta. Näiden toteutus ja #203:n aito
 läpimenotesti ovat erikseen avoinna. Älä käytä mock-tuloksia tuotannon
 laskutusvalmiutena.
+
+### #203: oikea reskontra TEST-palvelussa
+
+Core käyttää samaa saldoa laskun yksityiskohdassa, asiakaskortissa ja
+globaalissa reskontrassa. Globaali luku edellyttää koko tilikannan
+lukuoikeutta; kohdistamattomat maksut ja maksujen/viennin kirjoitus
+edellyttävät erikseen koko tilikannan accountant-oikeutta. Tilikohtainen
+luku tarkistaa tilin. As-of on erääntymisen ja sopimusehtojen päivä, ei
+takautuva kirjanpitotilanne. MRR lasketaan nykyisistä voimaantulleista
+ACTIVE-sopimus- ja tilausriveistä, ARR vuosiehdosta (ei vanhasta
+laskurivistä tai pyöristetyn vuosirivin MRR:n kertolaskusta). RESOLVED palaa
+tavalliseen reskontraan. Listan saldo ja nimi tulevat palvelimelta,
+sivutus edelleen cursor/limit.
+
+Synteettinen JSON-tuonti (1–50 tapahtumaa, sallitut TEST-lähteet) varmistaa
+yksilöllisen lähde/tili/tapahtuma-avaimen ja saman sisällön; eri sisältö
+samalla avaimella hylätään. Positiiviset suoritukset kohdistetaan enintään
+avoimeen saldoon, liikamaksu jää jonoon. Täsmälleen vastakkaismerkkinen
+oikaisu tarvitsee reverses_payment_id:n ja kirjoittaa negatiiviset
+allokaatiot, alkuperäinen jää historiaan. Osittainen palautus vaatii eri
+toiminnon eikä sitä arvata pankkitapahtumasta. Allokaatio muuttaa ainoastaan
+laskun mutatoituvaa versionumeroa ja aikaleimaa, ei laskurivejä, veroa,
+laskunumeroa, sisältötiivistettä tai arkistoa. Kaikki mutaatiot käyttävät
+samaa lukkoa, Operations-journalia ja Sheetsin atomista batchia.
+
+CSV on geneerinen UTF-8 TEST-snapshot, ei hyväksytty Fivaldi- tai
+pääkirjatuonti. Manifestissa alkuperäiset tunnisteet, hyvityslinkit,
+kohdistukset, signed takaisinkirjaus, erilliset lasku/maksu/kohdistussummat
+ja tarkistussumma. Identtinen sisältö palauttaa saman viennin; muuttunut
+aineisto uuden tilannekuvan, ei lisäkirjausohje. Suuri jakso rajattava;
+snapshot säilyy suojatussa ExportBatches-taulussa eikä ulkopuolisia
+tiedostoja lähetetä. Mukana ovat vain valitun jakson tositteet, joten
+kaikkien aikojen avoimen saldon täsmäytys edellyttää myös avaussaldoja ja
+kohdistamattomien erien erillistä käsittelyä.
+`invoices.reminderCheck` on vain lukittu, tuore testi-eligibiliteettikysely:
+ei oikeaa eikä simuloitua dispatch-kirjausta, DISPUTED, maksettu, ei vielä
+erääntynyt tai muu kuin vahvistettu lasku hylätään. Varsinaisen
+toimituksen hyväksyntä ja uudelleentarkistus pysyvät julkaisuporttina.
