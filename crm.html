@@ -1506,7 +1506,7 @@
 // Nostetaan tätä joka kerta kun crm.html muuttuu — helpottaa sen
 // tarkistamista onko selaimessa uusin versio vai vanha välimuistiin
 // jäänyt kopio. Näkyy kirjautumisruudussa ja Asetuksissa.
-const BUILD_ID = '2026-12-28.7';
+const BUILD_ID = '2026-12-28.8';
 applyDashboardThemeAttr();
 document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('.build-marker-text').forEach(el => el.textContent = 'Versio: '+BUILD_ID);
@@ -7899,6 +7899,16 @@ async function renderBillingSummary(p) {
 // Ei näy asiakaskortissa (se on tilikohtainen, ks. #mt-laskutus) vaan omana
 // top-level-välilehtenä — reskontra on luonteeltaan tilien yli menevä näkymä.
 let reskontraOpenDrafts=new Set(); // invoice_id-joukko joiden muistutusluonnos on auki
+// #227: omistajan erillisen tuotantolaskutuskonsolin (Apps Script /exec)
+// linkki. Tallennetaan vain selaimen localStorageen, ei Sheetsiin eikä
+// GitHubiin — ks. billing/server/PRODUCTION.md kohta 6. Vain http(s)
+// hyväksytään, jotta kenttään ei voi vahingossa/tahallaan liittää
+// javascript:-osoitetta joka suoritettaisiin click-käsittelijässä.
+function billingProdConsoleUrl() {
+  if (typeof localStorage==='undefined') return '';
+  const v=(localStorage.getItem('suppilo.billingProdConsoleUrl') || '').trim();
+  return /^https:\/\//i.test(v) ? v : '';
+}
 let reskontraRenderSeq=0;
 const reskontraDraftBalances=new Map();
 async function fetchAllBillingInvoices(params={}) {
@@ -7926,9 +7936,16 @@ async function renderReskontra() {
   }
   el.innerHTML='<div class="empty" style="padding:16px">Ladataan reskontraa…</div>';
   const seq=++reskontraRenderSeq;
+  // #227: omistajan tuotantolaskutuskonsoliin linkki, näkyy vain kun osoite
+  // on asetettu Asetuksista (ks. billingProdConsoleUrl()). Lasketaan ennen
+  // reskontra.summary-kutsua ja näytetään myös virhehaarassa, koska normaali
+  // CRM palauttaa NOT_READY:n ennen kuin #203:n oikea palvelu on liitetty —
+  // omistajan pitää silti päästä erilliseen tuotantokonsoliin sinä aikana.
+  const prodUrl=billingProdConsoleUrl();
+  const prodLinkHtml=prodUrl?`<div style="margin:8px 0"><a class="btn btn-ghost btn-sm" href="${esc(prodUrl)}" target="_blank" rel="noopener">🔒 Avaa tuotantolaskutus (omistaja)</a></div>`:'';
   const sumRes=await billingClient.call('reskontra.summary',{});
   if(seq!==reskontraRenderSeq)return;
-  if (!sumRes.ok) { el.innerHTML=`<div class="empty" style="padding:16px;color:var(--red)">Yhteenvedon haku epäonnistui (${esc(sumRes.error.code)}): ${esc(sumRes.error.message||'')}</div>`; return; }
+  if (!sumRes.ok) { el.innerHTML=`<div class="empty" style="padding:16px;color:var(--red)">Yhteenvedon haku epäonnistui (${esc(sumRes.error.code)}): ${esc(sumRes.error.message||'')}</div>${prodLinkHtml}`; return; }
   const s=sumRes.data;
   const invRes=await fetchAllBillingInvoices({state:'ISSUED'});
   if(seq!==reskontraRenderSeq)return;
@@ -7944,7 +7961,8 @@ async function renderReskontra() {
       ${f('61-90+ pv',fmtEur(s.forecast_cents.d90plus/100))}
       ${f('MRR (kaikki tilit)',fmtEur(s.mrr_net_cents/100)+'/kk')}
       ${f('ARR (kaikki tilit)',fmtEur(s.arr_net_cents/100)+'/v')}
-    </div>`;
+    </div>
+    ${prodLinkHtml}`;
   if (!invRes.ok) {
     el.innerHTML=summaryHtml+`<div class="section-divider"></div><div class="empty" style="padding:16px;color:var(--red)">Laskulistan haku epäonnistui (${esc(invRes.error.code)}): ${esc(invRes.error.message||'')}</div>`;
     return;
@@ -10833,6 +10851,7 @@ function openSettings() {
   document.getElementById('set-dashboard-theme').value = dashboardTheme();
   document.getElementById('set-ms-client-id').value = microsoftClientId();
   document.getElementById('set-ms-tenant').value = microsoftTenant();
+  const prodUrlEl=document.getElementById('set-billing-prod-url'); if (prodUrlEl) prodUrlEl.value = (localStorage.getItem('suppilo.billingProdConsoleUrl')||'').trim();
   const redirEl=document.getElementById('ms-redirect-uri');
   if (redirEl) redirEl.value = window.location.origin + window.location.pathname;
   initMicrosoft().then(updateMicrosoftStatus).catch(()=>updateMicrosoftStatus());
@@ -10913,6 +10932,18 @@ function saveMicrosoftSettings() {
   // ei-käyttäjälähtöiseksi ja estää sitä.
   if (clientId) initMicrosoft().then(updateMicrosoftStatus).catch(e=>console.error('MSAL-esilataus epäonnistui:',e));
   showToast('Outlook-asetus tallennettu ✓','success');
+}
+
+// #227: omistaja liittää tähän oikean /exec-osoitteen vasta kun tuotannon
+// Apps Script -julkaisu on todennettu (PRODUCTION.md kohta 5-6). Tyhjä
+// kenttä pitää Reskontra-välilehden linkin piilossa.
+function saveBillingProdSettings() {
+  const url=(document.getElementById('set-billing-prod-url')?.value||'').trim();
+  if (url && !/^https:\/\//i.test(url)) { showToast('Osoitteen pitää alkaa https://','error'); return; }
+  if (url) localStorage.setItem('suppilo.billingProdConsoleUrl',url);
+  else localStorage.removeItem('suppilo.billingProdConsoleUrl');
+  showToast('Tuotantolaskutuksen linkki tallennettu ✓','success');
+  if (document.getElementById('tab-reskontra')?.classList.contains('active')) renderReskontra();
 }
 
 function updateAiProviderFields() {
@@ -12000,6 +12031,23 @@ async function saveGlobalTask() {
       </div>
       <div id="ms-connect-feedback" class="ms-connect-feedback" style="display:none"></div>
       <div class="build-marker-text" style="font-size:10px;color:var(--text2);opacity:.5;margin-top:6px"></div>
+      <div class="section-divider"></div>
+      <div class="cs-title">Tuotantolaskutus (#227)</div>
+      <div style="font-size:11px;color:var(--text2);line-height:1.5;margin-bottom:8px">
+        Vain omistajalle. Liitä tähän erillisen tuotanto-Apps Scriptin /exec-osoite vasta sen jälkeen kun
+        julkaisu on todennettu (ks. billing/server/PRODUCTION.md). Tallennetaan vain tämän selaimen
+        localStorageen — ei Sheetsiin eikä GitHubiin. Tyhjänä Reskontra-välilehden linkki pysyy piilossa.
+      </div>
+      <div class="form-grid">
+        <div class="form-group full">
+          <label>Tuotantolaskutuksen /exec-osoite</label>
+          <input class="form-control" id="set-billing-prod-url" placeholder="https://script.google.com/macros/s/…/exec">
+        </div>
+      </div>
+      <div class="integration-status" style="margin-top:8px">
+        <span style="flex:1"></span>
+        <button class="btn btn-ghost btn-sm" onclick="saveBillingProdSettings()">Tallenna asetus</button>
+      </div>
       <div style="font-size:11px;color:var(--text2);line-height:1.5;margin-top:7px">
         Suppilo pyytää lähetysoikeuden (Mail.Send), lukuoikeuden (Mail.Read)
         ja luonnosten luontioikeuden (Mail.ReadWrite — tarvitaan, jotta
