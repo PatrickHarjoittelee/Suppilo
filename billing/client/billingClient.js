@@ -106,19 +106,32 @@
       return invoice.gross_cents + sum(credits, 'gross_cents') - sum(allocations, 'amount_cents');
     }
 
+    function helsinkiToday() {
+      var p = new Intl.DateTimeFormat('en-CA', {timeZone:'Europe/Helsinki',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
+      var get = function(k) { return p.find(function(x){return x.type===k;}).value; };
+      return get('year')+'-'+get('month')+'-'+get('day');
+    }
+    function activeSubscription(sub, asOf, accountId) {
+      var c = byId('Contracts','contract_id',sub.contract_id);
+      var active = function(x){return x && x.status==='ACTIVE' && x.start_on<=asOf && (!x.end_on||x.end_on>=asOf);};
+      return active(sub) && active(c) && (!sub.resumed_on||sub.resumed_on<=asOf) && (!accountId||c.account_id===accountId);
+    }
     function monthlyNetCents(sub) {
-      var rows = table('InvoiceRows').filter(function (r) { return r.subscription_id === sub.subscription_id; });
-      var net = rows.length ? rows[rows.length - 1].net_cents : Math.round(sub.quantity_milli * sub.unit_net_cents / 1000 * (10000 - (sub.discount_bps || 0)) / 10000);
-      return sub.cadence === 'ANNUAL' ? Math.round(net / 12) : net;
+      var net = money(sub).net_cents;
+      return sub.cadence === 'ANNUAL' ? rounded(BigInt(net),12n) : net;
+    }
+    function annualNetCents(sub) {
+      var net=money(sub).net_cents;
+      return sub.cadence==='ANNUAL'?net:net*12;
     }
 
     function accountSummary(params) {
       var accountId = params && params.account_id;
       if (!accountId) return errResult('VALIDATION', 'account_id puuttuu', { field_errors: { account_id: 'required' } });
-      var asOf = (params && params.as_of) || new Date().toISOString().slice(0, 10);
+      var asOf = (params && params.as_of) || helsinkiToday();
 
       var invoices = table('Invoices').filter(function (i) { return i.account_id === accountId; });
-      if (!invoices.length) return { ok: true, data: { totals: null, account_ref: accountId } };
+      if (!invoices.length&&!table('Contracts').some(function(c){return c.account_id===accountId;})) return { ok: true, data: { totals: null, account_ref: accountId } };
 
       var issuedInvoices = invoices.filter(function (i) { return i.state === 'ISSUED' && i.kind === 'INVOICE'; });
       var issuedAll = invoices.filter(function (i) { return i.state === 'ISSUED'; });
@@ -126,7 +139,7 @@
       var openCents = 0, overdueCents = 0, disputedCents = 0, creditBalanceCents = 0;
       issuedInvoices.forEach(function (inv) {
         var balance = invoiceBalance(inv);
-        if (inv.dispute_state && inv.dispute_state !== 'NONE') { disputedCents += Math.max(0, balance); return; }
+        if (inv.dispute_state === 'DISPUTED' && balance>0) { disputedCents += balance; return; }
         if (balance > 0) {
           openCents += balance;
           if (inv.due_date && inv.due_date < asOf) overdueCents += balance;
@@ -135,14 +148,11 @@
         }
       });
 
-      var yearNetCents = sum(issuedInvoices.filter(function (i) { return i.issue_date && i.issue_date.slice(0, 4) === asOf.slice(0, 4); }), 'net_cents');
+      var yearNetCents = sum(issuedAll.filter(function (i) { return i.issue_date && i.issue_date.slice(0, 4) === asOf.slice(0, 4); }), 'net_cents');
 
-      var subs = table('Subscriptions').filter(function (s) {
-        if (s.status !== 'ACTIVE') return false;
-        var c = byId('Contracts', 'contract_id', s.contract_id);
-        return c && c.account_id === accountId;
-      });
+      var subs = table('Subscriptions').filter(function(s){return activeSubscription(s,asOf,accountId);});
       var mrrNetCents = subs.reduce(function (a, s) { return a + monthlyNetCents(s); }, 0);
+      var arrNetCents = subs.reduce(function (a, s) { return a + annualNetCents(s); }, 0);
       var nextChargeOn = subs.map(function (s) { return s.next_charge_on; }).filter(Boolean).sort()[0] || null;
 
       return {
@@ -157,7 +167,7 @@
             credit_balance_cents: creditBalanceCents,
             year_net_cents: yearNetCents,
             mrr_net_cents: mrrNetCents,
-            arr_net_cents: mrrNetCents * 12,
+            arr_net_cents: arrNetCents,
             next_charge_on: nextChargeOn
           },
           account_ref: accountId
@@ -170,13 +180,13 @@
     // account.summary mutta aggregoituna. Ei virallisessa v1-sopimuksessa,
     // sama tilanne kuin account.summary: puhdas UI-mukavuusmetodi.
     function reskontraSummary(params) {
-      var asOf = (params && params.as_of) || new Date().toISOString().slice(0, 10);
+      var asOf = (params && params.as_of) || helsinkiToday();
       var invoices = table('Invoices').filter(function (i) { return i.state === 'ISSUED' && i.kind === 'INVOICE'; });
       var openCents = 0, overdueCents = 0, disputedCents = 0;
       var forecast = { overdue: 0, d30: 0, d60: 0, d90plus: 0 };
       invoices.forEach(function (inv) {
         var balance = invoiceBalance(inv);
-        if (inv.dispute_state && inv.dispute_state !== 'NONE') { disputedCents += Math.max(0, balance); return; }
+        if (inv.dispute_state === 'DISPUTED' && balance>0) { disputedCents += balance; return; }
         if (balance <= 0) return;
         openCents += balance;
         if (!inv.due_date) return;
@@ -186,7 +196,9 @@
         else if (days <= 60) forecast.d60 += balance;
         else forecast.d90plus += balance;
       });
-      var mrrNetCents = table('Subscriptions').filter(function (s) { return s.status === 'ACTIVE'; }).reduce(function (a, s) { return a + monthlyNetCents(s); }, 0);
+      var activeSubs = table('Subscriptions').filter(function(s){return activeSubscription(s,asOf);});
+      var mrrNetCents = activeSubs.reduce(function(a,s){return a+monthlyNetCents(s);},0);
+      var arrNetCents = activeSubs.reduce(function(a,s){return a+annualNetCents(s);},0);
       // Kohdistamattomien jono (#208: "...ja kohdistamattomien jono") — maksut
       // joiden kohdistukset eivät vielä kata koko summaa.
       var unallocated = table('Payments').filter(function (pm) { return pm.status === 'POSTED'; }).map(function (pm) {
@@ -197,9 +209,9 @@
         ok: true,
         data: {
           as_of: asOf, open_cents: openCents, overdue_cents: overdueCents, disputed_cents: disputedCents,
-          forecast_cents: forecast, mrr_net_cents: mrrNetCents, arr_net_cents: mrrNetCents * 12,
+          forecast_cents: forecast, mrr_net_cents: mrrNetCents, arr_net_cents: arrNetCents,
           open_invoice_count: invoices.filter(function (i) { return invoiceBalance(i) > 0; }).length,
-          unallocated_payments: unallocated
+          unallocated_payments: !activeRoles||activeRoles.includes('accountant')?unallocated:[]
         }
       };
     }
@@ -291,6 +303,11 @@
       var creditLinks = table('CreditNotes').filter(function (c) { return c.original_invoice_id === inv.invoice_id || c.credit_invoice_id === inv.invoice_id; });
       out.credit_links = creditLinks; out.dispatches = table('Dispatches').filter(function (d) { return d.invoice_id === inv.invoice_id; }); out.balance = openBalanceOrNull(inv);
       return { ok: true, data: out };
+    }
+    function invoiceReminderCheck(params) {
+      var inv=must('Invoices','invoice_id',params.invoice_id),balance=openBalanceOrNull(inv),day=helsinkiToday();
+      var reason=balance==null?'NOT_ISSUED':balance<=0?'NO_BALANCE':inv.dispute_state==='DISPUTED'?'DISPUTED':!inv.due_date||inv.due_date>=day?'NOT_OVERDUE':null;
+      return {ok:true,data:{eligible:reason===null,reason:reason,balance:balance,as_of:day,simulated:true,delivery_count:0}};
     }
     function invoicesCreateDraft(params) {
       var p = params || {};
@@ -485,20 +502,20 @@
     var handlers = {
       'account.summary': accountSummary, 'reskontra.summary': reskontraSummary,
       'products.list': productsList, 'products.save': productsSave,
-      'invoices.list': invoicesList, 'invoices.get': invoicesGet,
+      'invoices.list': invoicesList, 'invoices.get': invoicesGet, 'invoices.reminderCheck': invoiceReminderCheck,
       'invoices.createDraft': invoicesCreateDraft, 'invoices.updateDraft': invoicesUpdateDraft,
       'invoices.preview': invoicesPreview, 'invoices.issue': invoicesIssue, 'invoices.abandonDraft': invoicesAbandonDraft,
       'payments.import': paymentsImport, 'payments.allocate': paymentsAllocate,
       'exports.create': exportsCreate, 'exports.get': exportsGet
     };
     // Sama taulukko kuin Core.gs:n roles-olio (vain ne metodit jotka mock
-    // toteuttaa). account.summary ei ole listassa — se ei ole vielä Core.gs:n
-    // puolella toteutettu/suojattu metodi, ei siis tässäkään.
+    // toteuttaa); client-mock ei ole serverin authorization-boundary.
     var ROLES = {
+      'account.summary':['viewer','editor','approver','accountant'],'reskontra.summary':['viewer','editor','approver','accountant'],
       'products.list': ['viewer', 'editor'], 'products.save': ['editor'],
       'invoices.list': ['viewer', 'editor', 'approver', 'accountant'], 'invoices.get': ['viewer', 'editor', 'approver', 'accountant'],
       'invoices.preview': ['viewer', 'editor', 'approver'], 'invoices.createDraft': ['editor'], 'invoices.updateDraft': ['editor'],
-      'invoices.issue': ['approver'], 'invoices.abandonDraft': ['editor', 'approver'],
+      'invoices.reminderCheck':['approver'], 'invoices.issue': ['approver'], 'invoices.abandonDraft': ['editor', 'approver'],
       'payments.import': ['accountant'], 'payments.allocate': ['accountant'],
       'exports.create': ['accountant'], 'exports.get': ['accountant']
     };
@@ -542,10 +559,10 @@
     // Verkkovirhe tai epäkelpo vastaus EI todista, ettei kirjoitusta tehty.
     var transport = activeTransport;
     function unknownOutcome() {
-      return { ok: false, error: { code: 'UNKNOWN_OUTCOME', message: 'Palvelun vastausta ei voitu varmistaa. Tarkista operaation tila ennen uutta pyyntöä.', retryable: false }, request_id: requestId, api_version: 1 };
+      return { ok: false, error: { code: 'UNKNOWN_OUTCOME', message: 'Palvelun vastausta ei voitu varmistaa. Tarkista operaation tila ennen uutta pyyntöä.', retryable: false }, request_id: request.request_id, api_version: 1 };
     }
     return Promise.resolve().then(function () { return transport(request); }).then(function (response) {
-      if (!response || response.request_id !== requestId || response.api_version !== 1 ||
+      if (!response || response.request_id !== request.request_id || response.api_version !== 1 ||
           (response.ok !== true && response.ok !== false) ||
           (response.ok === true && !Object.prototype.hasOwnProperty.call(response, 'data')) ||
           (response.ok === false && (!response.error || typeof response.error.code !== 'string'))) return unknownOutcome();
@@ -554,15 +571,98 @@
   }
 
   // Käytettävissä ainoastaan Googlen autentikoidussa HtmlService-sivussa.
-  // Ei automaattista kytkentää, ei selaimen lähettämää roolia, identiteettiä,
-  // tokenia tai anonyymia CORS-proxyä. Oikeus tarkistetaan aina serverillä.
-  function createGoogleScriptTransport(scriptRun) {
+  // Pysyvä pyyntötunniste ja payloadin SHA-256, ei asiakas- tai laskudataa
+  // tallennukseen. Web Lock serialisoi kirjoituspolun saman originin välilehdillä.
+  var readMethods = ['account.summary','reskontra.summary','products.list','invoices.list','invoices.get',
+    'invoices.preview','invoices.reminderCheck','dispatches.get','contracts.list','exports.get','operations.get'];
+  function createGoogleScriptTransport(scriptRun, platform) {
     if (!scriptRun || typeof scriptRun.withSuccessHandler !== 'function') throw new TypeError('HtmlService-transportti puuttuu');
-    return function (request) {
-      return new Promise(function (resolve, reject) {
-        scriptRun.withSuccessHandler(resolve).withFailureHandler(reject).billingRpc(request);
+    var key='suppilo.billing.pending.v1';
+    function raw(req) {
+      return new Promise(function (resolve,reject) {
+        scriptRun.withSuccessHandler(resolve).withFailureHandler(reject).billingRpc(req);
+      });
+    }
+    function failure(req,code,message) {
+      return {ok:false,error:{code:code,message:message,retryable:false},request_id:req.request_id,api_version:1};
+    }
+    function valid(req,r) {
+      return r&&r.request_id===req.request_id&&r.api_version===1&&
+        ((r.ok===true&&Object.prototype.hasOwnProperty.call(r,'data'))||(r.ok===false&&r.error&&typeof r.error.code==='string'));
+    }
+    function canonical(x) {
+      if(x===null||typeof x!=='object')return JSON.stringify(x);
+      if(Array.isArray(x))return '['+x.map(canonical).join(',')+']';
+      return '{'+Object.keys(x).sort().map(function(k){return JSON.stringify(k)+':'+canonical(x[k]);}).join(',')+'}';
+    }
+    function access() {
+      var p=platform||globalThis;
+      var storage=p.storage||p.localStorage,locks=p.locks||p.navigator?.locks,subtle=p.crypto?.subtle;
+      if(!storage||!locks||!subtle||!p.TextEncoder)throw Error('Puuttuva pysyvä testitallennus tai välilehtilukko');
+      return {storage:storage,locks:locks,subtle:subtle,Encoder:p.TextEncoder};
+    }
+    function parse(storage) {
+      var r=storage.getItem(key);if(!r)return null;
+      var q=JSON.parse(r);
+      if(!q||typeof q.method!=='string'||!/^([a-f0-9]{64})$/.test(q.fingerprint||'')||!/^([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i.test(q.request_id||''))throw Error('Virheellinen palautusmerkintä');
+      return q;
+    }
+    async function lookup(pending) {
+      var check={api_version:1,method:'operations.get',request_id:uuid(),params:{request_id:pending.request_id}};
+      var status=await raw(check);
+      if(!valid(check,status)||(status.ok&&status.data?.request_id!==pending.request_id))throw Error('Epäselvä operaation tila');
+      return status;
+    }
+    async function transport(req) {
+      req.params=JSON.parse(JSON.stringify(req.params));
+      if(readMethods.includes(req.method))return raw(req);
+      var p;
+      try{p=access();}catch(e){return failure(req,'CONFIG_MISMATCH','Kirjoitus vaatii pysyvän palautustunnisteen ja välilehtilukon.');}
+      return p.locks.request(key, async function(){
+        var fingerprint=Array.from(new Uint8Array(await p.subtle.digest('SHA-256',new p.Encoder().encode(canonical({method:req.method,params:req.params}))))).map(function(x){return x.toString(16).padStart(2,'0');}).join('');
+        var pending;
+        try{pending=parse(p.storage);}catch(e){return failure(req,'UNKNOWN_OUTCOME','Edellisen operaation palautusmerkintä on tarkistettava.');}
+        if(pending){
+          req.request_id=pending.request_id;
+          if(pending.method!==req.method||pending.fingerprint!==fingerprint)
+            return failure(req,'UNKNOWN_OUTCOME','Edellinen tallennus on tarkistettava ennen uutta toimintoa.');
+          var status=await lookup(pending);
+          if(status.ok&&status.data.state==='COMMITTED'){
+            p.storage.removeItem(key);
+            return {ok:true,data:status.data.result,request_id:req.request_id,api_version:1};
+          }
+          // Sama pyyntö-ID on turvallinen uusinnassa; ei uutta tunnistetta.
+          var safeRetry=(!status.ok&&status.error.code==='NOT_FOUND')||
+            (status.ok&&status.data.state==='RESERVED'&&req.method==='invoices.issue');
+          if(!safeRetry)return failure(req,'UNKNOWN_OUTCOME','Operaatiota ei voi uusia turvallisesti ennen tarkistusta.');
+        }else{
+          try{p.storage.setItem(key,JSON.stringify({method:req.method,request_id:req.request_id,fingerprint:fingerprint}));}
+          catch(e){return failure(req,'CONFIG_MISMATCH','Palautustunnisteen tallennus epäonnistui; pyyntöä ei lähetetty.');}
+        }
+        var result=await raw(req);
+        if(valid(req,result)&&(result.ok||!['UNKNOWN_OUTCOME','INTERNAL'].includes(result.error.code)))p.storage.removeItem(key);
+        return result;
+      });
+    }
+    // Käyttäjä voi tarkistaa edellisen toiminnon tilan erikseen.
+    // Vain todistetusti COMMITTED-operaation kuittaus vapauttaa uuden pyynnön.
+    transport.reviewPending=async function(){
+      var p=access();
+      return p.locks.request(key,async function(){
+        var pending=parse(p.storage);
+        if(!pending)return {state:'NONE'};
+        var status=await lookup(pending);
+        if(status.ok&&status.data.state==='COMMITTED'){
+          p.storage.removeItem(key);return {state:'COMMITTED',method:pending.method};
+        }
+        return {state:status.ok?status.data.state:status.error.code,method:pending.method};
       });
     };
+    return transport;
+  }
+  async function reviewPending() {
+    if(!activeTransport?.reviewPending)return {state:'NOT_READY'};
+    try{return await activeTransport.reviewPending();}catch(e){return {state:'UNKNOWN_OUTCOME'};}
   }
 
   // Vain mock-transportilla merkitystä — oikealla transportilla (#203)
@@ -571,5 +671,5 @@
   // tämä on hiljainen no-op.
   function setActorRoles(roles) { if (activeTransport && activeTransport.setActorRoles) activeTransport.setActorRoles(roles); }
 
-  return { call: call, setTransport: setTransport, useMockFixture: useMockFixture, createMockTransport: createMockTransport, createGoogleScriptTransport: createGoogleScriptTransport, setActorRoles: setActorRoles };
+  return { call: call, setTransport: setTransport, useMockFixture: useMockFixture, createMockTransport: createMockTransport, createGoogleScriptTransport: createGoogleScriptTransport, reviewPending: reviewPending, setActorRoles: setActorRoles };
 });

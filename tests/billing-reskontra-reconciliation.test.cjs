@@ -70,7 +70,7 @@ test('koko kaari: tuonti+automaattikohdistus+hyvitys+vienti käynnistyvät oikea
   billingClient.useMockFixture(tables, crm);
   assert.equal(CANON.expected.balance_cents, 5000);
   assert.equal(CANON.expected.issued_gross_cents, 9000);
-  const rk = await billingClient.call('reskontra.summary', {});
+  const rk = await billingClient.call('reskontra.summary', {as_of:'2027-02-01'});
   assert.equal(rk.data.mrr_net_cents, CANON.expected.mrr_net_cents);
   assert.equal(rk.data.arr_net_cents, CANON.expected.arr_net_cents);
 });

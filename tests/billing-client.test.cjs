@@ -19,9 +19,9 @@ test('account.summary täsmää fixturen expected-arvoihin (100€ lasku – 40�
   assert.equal(t.overdue_cents, F.expected['overdue_cents_on_2027-01-16'], 'erääntynyt as_of 2027-01-16');
   assert.equal(t.invoiced_net_cents, F.expected.issued_net_cents);
   assert.equal(t.invoiced_gross_cents, F.expected.issued_gross_cents);
-  assert.equal(t.mrr_net_cents, F.expected.mrr_net_cents);
-  assert.equal(t.arr_net_cents, F.expected.arr_net_cents);
-  assert.equal(t.next_charge_on, '2027-01-31');
+  assert.equal(t.mrr_net_cents, 0, 'sopimus ei ole vielä alkanut');
+  assert.equal(t.arr_net_cents, 0);
+  assert.equal(t.next_charge_on, null);
   assert.equal(t.disputed_cents, 0);
   assert.equal(t.credit_balance_cents, 0);
 });

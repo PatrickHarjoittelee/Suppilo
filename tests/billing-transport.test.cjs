@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
+const {webcrypto}=require('node:crypto');
+function platform(){const map=new Map();return {map,storage:{getItem:k=>map.get(k)||null,setItem:(k,v)=>map.set(k,v),removeItem:k=>map.delete(k)},locks:{request:(_key,fn)=>fn()},crypto:webcrypto,TextEncoder};}
 const src = p => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
 const clientSrc=src('billing/client/billingClient.js');
 const fixtureSrc=src('billing/client/billing-dev-fixture.js');
@@ -64,9 +66,75 @@ test('lost response and sync throw are UNKNOWN_OUTCOME without optimistic succes
     assert.doesNotMatch(r.error.message,/private details/);
   }
   assert.equal(calls,failures.length);
-  client.setTransport(client.createGoogleScriptTransport({withSuccessHandler(){return {withFailureHandler(fail){return {billingRpc(){calls++;fail(new Error('response lost'));}};}};}}));
+  client.setTransport(client.createGoogleScriptTransport({withSuccessHandler(){return {withFailureHandler(fail){return {billingRpc(){calls++;fail(new Error('response lost'));}};}};}},platform()));
   const r=await client.call('invoices.issue',{}, {request_id:rid});
   assert.equal(r.error.code,'UNKNOWN_OUTCOME');
   assert.equal(r.request_id,rid);
   assert.equal(calls,failures.length+1);
+});
+
+test('HtmlService guards lost writes across reload; same payload reconciles committed operation without duplicate write',async()=>{
+  const p=platform(),ledger=new Map(),calls=[];
+  function runner(){return {withSuccessHandler(success){return {withFailureHandler(fail){return {billingRpc(req){
+    calls.push({method:req.method,request_id:req.request_id});
+    if(req.method==='operations.get'){
+      const id=req.params.request_id;
+      return success(ledger.has(id)?{ok:true,data:{request_id:id,state:'COMMITTED',result:ledger.get(id)},request_id:req.request_id,api_version:1}:{ok:false,error:{code:'NOT_FOUND'},request_id:req.request_id,api_version:1});
+    }
+    ledger.set(req.request_id,{invoice_id:'I-SAFE'});
+    fail(new Error('response lost after commit'));
+  }};}};}};}
+  let client=freshClient().billingClient;client.setTransport(client.createGoogleScriptTransport(runner(),p));
+  const params={account_id:'ID-TEST',rows:[{description:'Do not persist this customer content'}]};
+  const a=await client.call('invoices.createDraft',params);assert.equal(a.error.code,'UNKNOWN_OUTCOME');
+  assert.equal(ledger.size,1);assert.equal(p.map.size,1);
+  assert.doesNotMatch([...p.map.values()][0],/ID-TEST|customer content/);
+  client=freshClient().billingClient;client.setTransport(client.createGoogleScriptTransport(runner(),p));
+  const different=await client.call('invoices.createDraft',{...params,account_id:'OTHER'});
+  assert.equal(different.error.code,'UNKNOWN_OUTCOME');assert.equal(ledger.size,1);
+  const same=await client.call('invoices.createDraft',params);
+  assert.equal(same.ok,true);assert.equal(same.request_id,a.request_id);assert.equal(same.data.invoice_id,'I-SAFE');
+  assert.equal(p.map.size,0);assert.equal(ledger.size,1);
+  assert.equal(calls.filter(x=>x.method==='invoices.createDraft').length,1);
+});
+
+test('missing safe persistent storage prevents any HtmlService write',async()=>{
+  const client=freshClient().billingClient;
+  let calls=0;
+  client.setTransport(client.createGoogleScriptTransport({withSuccessHandler(){calls++;throw Error('Do not call');}},{}));
+  const r=await client.call('invoices.issue',{invoice_id:'I-TEST'});
+  assert.equal(r.error.code,'CONFIG_MISMATCH');assert.equal(calls,0);
+});
+
+test('reskontra actual UI loads all pages and blocks reminder after dispute or balance change',async()=>{
+  const env=freshClient();
+  const panes=new Map([['reskontra-body',{innerHTML:''}],['rk-draft-I-51',{innerHTML:''}]]);
+  const calls=[],toasts=[];
+  const row=(n)=>({invoice_id:'I-'+n,account_id:'ID-X',account_name:'Test',invoice_number:'TEST-'+n,kind:'INVOICE',state:'ISSUED',version:1,due_date:'2027-01-15',balance_cents:n===51?5000:0,dispute_state:'RESOLVED'});
+  let current={eligible:false,reason:'DISPUTED',balance:5000};
+  env.billingClient.setTransport(req=>{
+    calls.push(req.method);
+    let data;
+    if(req.method==='reskontra.summary')data={as_of:'2027-01-16',open_cents:5000,overdue_cents:5000,disputed_cents:0,forecast_cents:{d30:0,d60:0,d90plus:0},mrr_net_cents:0,arr_net_cents:0,open_invoice_count:1,unallocated_payments:[]};
+    else if(req.method==='invoices.list')data=req.params.cursor?{items:[row(51)],next_cursor:null}:{items:Array.from({length:50},(_,i)=>row(i+1)),next_cursor:'50'};
+    else if(req.method==='invoices.get')data={invoice:row(51),balance:current.balance};
+    else if(req.method==='invoices.reminderCheck')data={...current,delivery_count:0,simulated:true};
+    else throw Error('Unexpected request');
+    return {ok:true,data,request_id:req.request_id,api_version:1};
+  });
+  Object.assign(env,{document:{getElementById:id=>panes.get(id)},esc:x=>String(x??''),fmtEur:String,fmtDateShort:String,showToast:(...a)=>toasts.push(a)});
+  vm.runInContext(html.slice(html.indexOf('let reskontraOpenDrafts=new Set()'),html.indexOf('// ── Laskutus: tuoterekisteri/hinnasto')),env);
+  await vm.runInContext('renderReskontra()',env);
+  assert.match(panes.get('reskontra-body').innerHTML,/TEST-51/);
+  assert.match(panes.get('reskontra-body').innerHTML,/Tee muistutusluonnos/);
+  assert.equal(calls.filter(x=>x==='invoices.list').length,2);
+  await vm.runInContext("loadReskontraReminderDraft('I-51')",env);
+  await vm.runInContext("sendReskontraReminderSimulated('I-51')",env);
+  assert.match(toasts.at(-1)[0],/DISPUTED/);
+  current={eligible:true,reason:null,balance:5000};
+  await vm.runInContext("loadReskontraReminderDraft('I-51')",env);
+  current={eligible:true,reason:null,balance:4000};
+  await vm.runInContext("sendReskontraReminderSimulated('I-51')",env);
+  assert.match(toasts.at(-1)[0],/Saldo muuttui/);
+  assert.equal(calls.includes('dispatches.send'),false);
 });

@@ -97,3 +97,24 @@ kohdistamattomien erien erillistä käsittelyä.
 ei oikeaa eikä simuloitua dispatch-kirjausta, DISPUTED, maksettu, ei vielä
 erääntynyt tai muu kuin vahvistettu lasku hylätään. Varsinaisen
 toimituksen hyväksyntä ja uudelleentarkistus pysyvät julkaisuporttina.
+
+### #203: käyttöliittymän turvallinen palautus ja reskontralista
+
+Autentikoitu HtmlService-sovitin säilyttää selaimessa vain metodi-, UUID-
+ja SHA-256-palautusmerkinnän, ei lasku- tai asiakastietoja. Käytetään
+saman originin Web Lockia ja pysyvää tallennusta; jos niitä ei ole
+saatavilla, ei lähetetä kirjoitusta. Epäselvä vastaus jättää merkinnän.
+Samaa syötettä uusiessa tarkistetaan ensin operations.get; COMMITTED
+palauttaa oikean tuloksen, NOT_FOUND tai laskun RESERVED voidaan uusia
+vain samalla UUID:llä ja samalla payloadilla. Eri syöte pysähtyy. Käyttäjä
+voi tarkistaa ja kuitata vahvistetun edellisen toiminnon sekä avata jo
+tallennetun luonnoksen. Ei uutta UUID:ta tuntemattoman mutaation vuoksi.
+Sovitin ei ole vielä liitetty sivulle tai julkaistu Googlessa.
+
+Reskontra ja asiakaskortti lukevat kaikki laskusivut (eivät ensimmäisen
+50 laskun osajoukkoa). Reskontra käyttää serverin päivää, ei selaimen UTC-
+päivää, ja tarkistaa listan sekä yhteenvedon avoin/riita/count-lukujen
+yhtenevyyden. Ristiriidassa näkyy päivityspyyntö, ei toimenpidepainikkeita.
+RESOLVED-lasku näkyy tavalliseen tapaan. Simuloitu muistutus tarkistaa
+tuoreen service-eligibiliteetin ja saldon; muuttunut saldo vaatii uuden
+esikatselun. Ei kutsua dispatches.send.
