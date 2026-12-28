@@ -1,0 +1,147 @@
+// Apps Script V8 + Advanced Sheets service. Only a separate TEST project is supported.
+function billingRpc(request) {
+  try {
+    const actor=Session.getActiveUser().getEmail();
+    if(!actor)return billingError_('AUTH_REQUIRED','Kirjaudu Google-tilillä',request);
+    const config=billingConfig_();
+    return BillingCore_.serve(request,billingEnvironment_(config,actor));
+  }catch(e){return billingError_(e.billingCode||'INTERNAL',e.billingCode?e.message:'Laskutuspalvelun virhe',request);}
+}
+function billingError_(code,message,request){
+  return {ok:false,error:{code,message,field_errors:[],retryable:false},request_id:request?.request_id??null,api_version:1};
+}
+function billingFail_(code,message,retryable=false){throw Object.assign(new Error(message),{billingCode:code,retryable});}
+function billingConfig_(){
+  const p=PropertiesService.getScriptProperties().getProperties(), billing=p.BILLING_TEST_SHEET_ID, crm=p.BILLING_TEST_CRM_ID, prod=p.CRM_PRODUCTION_SHEET_ID;
+  if(p.BILLING_ENVIRONMENT!=='TEST'||p.BILLING_DELIVERY_ENABLED!=='false'||!billing||!crm||!prod||new Set([billing,crm,prod]).size!==3||!p.BILLING_TEST_OWNER)
+    billingFail_('CONFIG_MISMATCH','Testin työkirjat, omistaja ja tuotantovertailu on määriteltävä erikseen');
+  const get=id=>Sheets.Spreadsheets.get(id,{fields:'spreadsheetId,properties(title),sheets(properties(sheetId,title,gridProperties))'});
+  const bm=get(billing),cm=get(crm);
+  if(bm.properties.title!=='SUPPILO BILLING TEST'||cm.properties.title!=='SUPPILO CRM SYNTHETIC TEST')billingFail_('CONFIG_MISMATCH','Testitiedostojen nimet eivät täsmää');
+  return {billing,crm,bm,owner:p.BILLING_TEST_OWNER.toLowerCase()};
+}
+function billingHash_(s){return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,s,Utilities.Charset.UTF_8).map(x=>(x&255).toString(16).padStart(2,'0')).join('');}
+function billingLock_(work){
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(15000))billingFail_('LOCK_TIMEOUT','Yritä myöhemmin samalla pyyntötunnisteella',true);
+  try{return work();}finally{lock.releaseLock();}
+}
+function billingEnvironment_(cfg,actor){
+  let loaded=null,meta=null,crm=null;
+  function load(){
+    meta=Sheets.Spreadsheets.get(cfg.billing,{fields:'sheets(properties(sheetId,title,gridProperties))'}).sheets.map(s=>s.properties);
+    loaded=billingReadTables_(cfg.billing,meta);return JSON.parse(JSON.stringify(loaded));
+  }
+  function commit(tables){
+    billingValidateTables_(tables);
+    const requests=[];
+    for(const [name,def] of Object.entries(BILLING_SCHEMA_.tables)){
+      const before=loaded[name],after=tables[name];
+      if(BillingCore_.canonical(before)===BillingCore_.canonical(after))continue;
+      const sheet=meta.find(x=>x.title===name);
+      const n=Math.max(before.length,after.length);
+      if(n+1>sheet.gridProperties.rowCount)requests.push({appendDimension:{sheetId:sheet.sheetId,dimension:'ROWS',length:n+1-sheet.gridProperties.rowCount}});
+      if(n)requests.push({updateCells:{range:{sheetId:sheet.sheetId,startRowIndex:1,endRowIndex:n+1,startColumnIndex:0,endColumnIndex:def.columns.length},rows:after.map(r=>({values:def.columns.map(k=>billingCell_(k,r[k]))})),fields:'userEnteredValue'}});
+    }
+    if(!requests.length)return;
+    try{Sheets.Spreadsheets.batchUpdate({requests},cfg.billing);}
+    catch(e){billingFail_('UNKNOWN_OUTCOME','Tarkista operaation tila ja käytä samaa pyyntötunnistetta');}
+    // API applies requests atomically. Re-read before proceeding to next phase.
+    try{
+      const meta2=Sheets.Spreadsheets.get(cfg.billing,{fields:'sheets(properties(sheetId,title,gridProperties))'}).sheets.map(s=>s.properties);
+      loaded=billingReadTables_(cfg.billing,meta2);meta=meta2;
+      for(const [name,def] of Object.entries(BILLING_SCHEMA_.tables)){
+        const normalized=tables[name].map(r=>Object.fromEntries(def.columns.map(k=>[k,r[k]??null])));
+        if(BillingCore_.canonical(loaded[name])!==BillingCore_.canonical(normalized))billingFail_('UNKNOWN_OUTCOME','Tallennusta ei voitu varmistaa');
+      }
+    }catch(e){billingFail_('UNKNOWN_OUTCOME','Tallennusta ei voitu varmistaa');}
+  }
+  const lookup=()=>crm||(crm=billingCrmRead_(cfg.crm));
+  return {actor,lock:billingLock_,load,commit,uuid:()=>Utilities.getUuid(),hash:billingHash_,now:()=>new Date().toISOString(),today:()=>Utilities.formatDate(new Date(),'Europe/Helsinki','yyyy-MM-dd'),
+    crm:{getCrmAccount:id=>lookup().getCrmAccount(id),getCrmContact:(a,c)=>lookup().getCrmContact(a,c),getCrmDeal:(a,d)=>lookup().getCrmDeal(a,d)}};
+}
+function billingCell_(k,value){
+  if(value==null)return {};
+  if(k.endsWith('_json')){const json=JSON.stringify(value);if(json.length>49000)billingFail_('VALIDATION','JSON-kenttä liian suuri');return {userEnteredValue:{stringValue:json}};}
+  if(typeof value==='string')return {userEnteredValue:{stringValue:value}};
+  if(typeof value==='number'&&Number.isSafeInteger(value))return {userEnteredValue:{numberValue:value}};
+  if(typeof value==='boolean')return {userEnteredValue:{boolValue:value}};
+  billingFail_('CONFIG_MISMATCH','Virheellinen tallennusmuoto');
+}
+function billingReadTables_(id,meta){
+  const names=Object.keys(BILLING_SCHEMA_.tables);
+  if(names.some(n=>!meta.some(s=>s.title===n)))billingFail_('CONFIG_MISMATCH','Laskutuksen testitaulut puuttuvat');
+  const values=Sheets.Spreadsheets.Values.batchGet(id,{ranges:names.map(n=>"'"+n+"'"),valueRenderOption:'UNFORMATTED_VALUE'}).valueRanges;
+  const tables={};
+  names.forEach((name,i)=>{
+    const def=BILLING_SCHEMA_.tables[name],v=values[i].values||[];
+    if(!v.length||JSON.stringify(v[0])!==JSON.stringify(def.columns))billingFail_('CONFIG_MISMATCH','Taulun otsikot eivät vastaa v1-skeemaa: '+name);
+    tables[name]=v.slice(1).filter(r=>r.some(x=>x!==''&&x!=null)).map(r=>{
+      if(r.length>def.columns.length)billingFail_('CONFIG_MISMATCH','Ylimääräisiä sarakkeita: '+name);
+      return Object.fromEntries(def.columns.map((k,j)=>{
+        let x=r[j];if(x===''||x==null)x=null;
+        if(x!==null&&k.endsWith('_json')){try{x=JSON.parse(x);}catch(e){billingFail_('CONFIG_MISMATCH','Virheellinen JSON-kenttä');}}
+        return [k,x];
+      }));
+    });
+  });
+  billingValidateTables_(tables);return tables;
+}
+function billingValidateTables_(tables){
+  const fail=()=>billingFail_('CONFIG_MISMATCH','Taulujen avain, tyyppi tai viite ei täsmää');
+  for(const [name,def] of Object.entries(BILLING_SCHEMA_.tables)){
+    const rs=tables[name];if(!Array.isArray(rs))fail();
+    for(const r of rs){
+      if(typeof r[def.primary_key]!=='string'||!r[def.primary_key]||Object.keys(r).some(k=>!def.columns.includes(k)))fail();
+      for(const [k,v] of Object.entries(r)){
+        if(v==null)continue;
+        if(/_(cents|bps)$/.test(k)||['quantity_milli','version','row_no','anchor_day','attempt_no','schema_version','previous_version','next_version'].includes(k)){if(!Number.isSafeInteger(v))fail();}
+        else if(k.endsWith('_json')){}else if(['active','anchor_eom'].includes(k)){if(typeof v!=='boolean')fail();}else if(typeof v!=='string')fail();
+        if(def.enums?.[k]&&!def.enums[k].includes(v))fail();
+        const fk=def.foreign_keys?.[k];if(fk&&!fk.startsWith('CRM.')){const [target,key]=fk.split('.');if(!tables[target].some(row=>row[key]===v))fail();}
+      }
+    }
+    for(const keys of [[def.primary_key],...def.unique]){
+      const seen=new Set();for(const r of rs){if(keys.some(k=>r[k]==null))continue;const key=JSON.stringify(keys.map(k=>r[k]));if(seen.has(key))fail();seen.add(key);}
+    }
+  }
+}
+function billingCrmRead_(id){
+  const ranges=["'Tilit'!A:AB","'CRM-tila'!A:M","'Yhteyshenkilöt'!A:H"];
+  const v=Sheets.Spreadsheets.Values.batchGet(id,{ranges,valueRenderOption:'FORMATTED_VALUE'}).valueRanges.map(x=>(x.values||[]).slice(1));
+  const one=rs=>{if(rs.length>1)billingFail_('VALIDATION','CRM-tunniste on moniselitteinen');return rs[0]||null;};
+  const pos=(r,k)=>String(r[k]??'').trim();
+  const state=id=>one(v[1].filter(r=>pos(r,0)===id));
+  const parse=(s,fallback)=>{try{return s?JSON.parse(s):fallback;}catch(e){billingFail_('VALIDATION','CRM-tilan tiedot eivät ole kelvollisia');}};
+  return {
+    getCrmAccount(id){
+      if(!/^ID.+$|^T\d+$/.test(id))return null;
+      const r=one(v[0].filter(x=>pos(x,0)===id));if(!r)return null;
+      const old=/^T\d+$/.test(id);
+      const a={spara_id:id,yritys_nimi:pos(r,old?1:4),juridinen_yhtio:pos(r,old?4:5),y_tunnus:pos(r,old?2:8),osoite:pos(r,old?5:6),postinumero:old?pos(r,6):'',kaupunki:pos(r,7)};
+      const o=parse(state(id)?.[9],{});for(const k of [...Object.keys(a).filter(k=>k!=='spara_id'),'parent_tili_id'])if(o[k]!=null)a[k]=String(o[k]);return a;
+    },
+    getCrmContact(a,c){const r=one(v[2].filter(x=>pos(x,0)===c));return r&&pos(r,1)===a?{id:c,tili_id:a,nimi:pos(r,2),sahkoposti:pos(r,5)}:null;},
+    getCrmDeal(a,d){const ds=parse(state(a)?.[6],[]);if(!Array.isArray(ds))billingFail_('VALIDATION','Kauppatieto on virheellinen');return one(ds.filter(x=>x.tyyppi==='kauppa'&&x.id===d));}
+  };
+}
+// Run manually as the configured TEST owner. Never callable from google.script.run.
+function setupBillingTest_(){
+  const cfg=billingConfig_(),actor=Session.getActiveUser().getEmail().toLowerCase();
+  if(actor!==cfg.owner)billingFail_('FORBIDDEN','Vain testinomistaja voi alustaa');
+  billingLock_(()=>{
+    const metadata=Sheets.Spreadsheets.get(cfg.billing,{fields:'sheets(properties(sheetId,title,gridProperties))'}).sheets.map(s=>s.properties);
+    const names=Object.keys(BILLING_SCHEMA_.tables),existing=names.filter(name=>metadata.some(s=>s.title===name));
+    if(existing.length===names.length){billingReadTables_(cfg.billing,metadata);return;}
+    if(existing.length)billingFail_('CONFIG_MISMATCH','Osittainen skeema: tarkista manuaalisesti');
+    let next=Math.max(0,...metadata.map(s=>s.sheetId))+1;const requests=[];
+    const settings={environment:'TEST',delivery_enabled:false,next_invoice_number:900001,invoice_prefix:'TEST-',payment_term_days:14,allowed_tax_rates:{FI_STANDARD:2550,FI_TEST_REDUCED:1350},seller:{name:'Synteettinen Myyjä Oy',tax_id:'TEST-ONLY',address:'Testikatu 2',postal_code:'00000',city:'Testikaupunki',country:'FI'}};
+    const stamp=new Date().toISOString(),seed={Settings:Object.entries(settings).map(([key,value_json])=>({key,value_json,version:1,updated_at:stamp,updated_by:actor})),BillingAccess:['viewer','editor','approver','accountant','admin'].map(role=>({access_id:Utilities.getUuid(),identity:actor,role,scope_json:{all_accounts:true},status:'ACTIVE',version:1,updated_at:stamp,updated_by:actor}))};
+    for(const name of names){
+      const def=BILLING_SCHEMA_.tables[name],sheetId=next++;
+      requests.push({addSheet:{properties:{sheetId,title:name,gridProperties:{rowCount:1000,columnCount:def.columns.length,frozenRowCount:1}}}});
+      requests.push({updateCells:{start:{sheetId,rowIndex:0,columnIndex:0},rows:[{values:def.columns.map(k=>billingCell_('',k))},...(seed[name]||[]).map(r=>({values:def.columns.map(k=>billingCell_(k,r[k]))}))],fields:'userEnteredValue'}});
+    }
+    Sheets.Spreadsheets.batchUpdate({requests},cfg.billing);
+  });
+}
