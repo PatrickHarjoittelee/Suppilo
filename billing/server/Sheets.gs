@@ -4,7 +4,12 @@ function billingRpc(request) {
     const actor=Session.getActiveUser().getEmail();
     if(!actor)return billingError_('AUTH_REQUIRED','Kirjaudu Google-tilillä',request);
     const config=billingConfig_();
-    return BillingCore_.serve(request,billingEnvironment_(config,actor));
+    const env=billingEnvironment_(config,actor);
+    if(BillingDelivery_.routes.includes(request?.method)){
+      if(request.method==='pdf.archive')env.archive={find:id=>billingArchiveAdapter_().find(id),create:(id,html)=>billingArchiveAdapter_().create(id,html)};
+      return BillingDelivery_.serve(request,env);
+    }
+    return BillingCore_.serve(request,env);
   }catch(e){return billingError_(e.billingCode||'INTERNAL',e.billingCode?e.message:'Laskutuspalvelun virhe',request);}
 }
 function billingError_(code,message,request){
