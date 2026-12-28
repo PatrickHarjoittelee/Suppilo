@@ -127,3 +127,73 @@ test('#203 adapter lost response and isolated backup/restore preserve reserved i
   assert.deepEqual(s.ok('invoices.issue',p,req),issued);assert.equal(s.tables().AuditLog.filter(a=>a.action==='ISSUE').length,1);
   assert.deepEqual(s.books.get('CRM-TEST').sheets,s.crmBefore);
 });
+
+// Exercise the exact account-card handlers, not a reconstruction of their
+// payloads. HTML fields are emulated; RPC and Sheets adapter are the real code.
+function cardHarness(transport){
+  const html=fs.readFileSync(path.join(root,'crm.html'),'utf8');
+  const draft=html.slice(html.indexOf('let billingDraftRows=[];'),html.indexOf('// Ei aiemmin tarkistettu'));
+  const product=html.slice(html.indexOf('async function saveBillingProduct()'),html.indexOf('// ── Laskutus: tilin laskut'));
+  const fields=new Map(),calls=[],toasts=[];
+  const pane={scrollIntoView(){},set innerHTML(value){
+    this.rendered=value;fields.clear();
+    for(const match of value.matchAll(/<input[^>]*id="([^"]+)"[^>]*>/g)){
+      const tag=match[0];fields.set(match[1],{value:tag.match(/value="([^"]*)"/)?.[1]||'',disabled:/\bdisabled\b/.test(tag)});
+    }
+    for(const match of value.matchAll(/id="(bd-[^"]+)"/g)) if(!fields.has(match[1])) fields.set(match[1],{});
+  }};
+  const client=require('../billing/client/billingClient.js');
+  client.setTransport(request=>{calls.push(clone(request));return transport(request);});
+  const context=vm.createContext({currentId:account,allProspects:[{spara_id:account}],billingProductsCache:[],billingClient:client,
+    document:{getElementById:id=>id==='billing-draft'?pane:fields.get(id)},
+    esc:x=>String(x??''),fmtEur:x=>String(x),showToast:(...args)=>toasts.push(args),
+    renderBillingInvoices:async()=>{},renderBillingSummary:async()=>{},renderBillingProducts:async()=>{},confirm:()=>true});
+  vm.runInContext(product+'\n'+draft,context);
+  return {run:source=>vm.runInContext(source,context),set:(id,value)=>{const field=fields.get(id)||{};field.value=value;fields.set(id,field);},get:id=>fields.get(id),pane,calls,toasts};
+}
+test('#203 actual customer card payload: product, missing service date, correct same draft and issue with exact version',async()=>{
+  const s=setup();s.api.setup();
+  const ui=cardHarness(r=>s.rpc(r.method,r.params,r.request_id));
+  ui.set('bp-nimi','Testituote');ui.set('bp-sku','TEST-PARITY');ui.set('bp-hinta','79,68');ui.set('bp-alv','25,5');ui.set('bp-yksikko','kpl');
+  await ui.run('saveBillingProduct()');
+  assert.equal(s.tables().Products.length,1);assert.equal(s.tables().Products[0].tax_code,'FI_STANDARD');
+  ui.run('startNewBillingDraft()');
+  ui.set('bd-maara','1');ui.set('bd-kuvaus','Testi');ui.set('bd-ahinta','79,68');
+  ui.run('addBillingDraftRow()');
+  await ui.run('saveBillingDraft()');
+  const inv=s.tables().Invoices[0];assert.equal(inv.service_from,null);
+  assert.match(ui.get('bd-date-error').textContent,/Valitse palvelu/);
+  await ui.run('previewBillingDraft()');assert.match(ui.get('bd-preview').innerHTML,/⚠/);
+  const bad=s.rpc('invoices.issue',{invoice_id:inv.invoice_id,expected_version:inv.version});assert.equal(bad.error.code,'VALIDATION');
+  const calls=ui.calls.length;await ui.run('issueBillingDraft()');assert.equal(ui.calls.length,calls);
+  ui.set('bd-service_from','2027-01-31');ui.set('bd-service_through','2027-01-30');
+  await ui.run('saveBillingDraft()');assert.match(ui.get('bd-date-error').textContent,/Loppupäivä/);
+  ui.set('bd-service_through','2027-02-01');
+  await ui.run('saveBillingDraft()');assert.equal(s.tables().Invoices.length,1);
+  const saved=s.tables().Invoices[0];assert.equal(saved.invoice_id,inv.invoice_id);assert.equal(saved.service_from,'2027-01-31');assert.equal(saved.service_through,'2027-02-01');
+  const update=ui.calls.findLast(x=>x.method==='invoices.updateDraft');assert.equal(update.params.expected_version,inv.version);
+  await ui.run('previewBillingDraft()');assert.doesNotMatch(ui.get('bd-preview').innerHTML,/⚠/);
+  await ui.run('issueBillingDraft()');
+  const issued=s.tables().Invoices[0];assert.equal(issued.state,'ISSUED');assert.equal(issued.gross_cents,10000);assert.equal(issued.invoice_id,inv.invoice_id);
+  assert.equal(s.tables().Invoices.length,1);assert.deepEqual(s.books.get('CRM-TEST').sheets,s.crmBefore);
+});
+test('#203 exact card date patch failure reuses draft; recurring interval and rows remain locked',async()=>{
+  const s=setup();s.api.setup();
+  let failPatch=true;
+  const ui=cardHarness(r=>{if(failPatch&&r.method==='invoices.updateDraft'){failPatch=false;return {ok:false,error:{code:'LOCK_TIMEOUT',message:'Test retry'},request_id:r.request_id,api_version:1};}return s.rpc(r.method,r.params,r.request_id);});
+  ui.run('startNewBillingDraft()');ui.set('bd-service_from','2027-01-31');
+  ui.set('bd-maara','1');ui.set('bd-kuvaus','Testi');ui.set('bd-ahinta','79,68');ui.run('addBillingDraftRow()');
+  await ui.run('saveBillingDraft()');assert.equal(s.tables().Invoices.length,1);assert.equal(s.tables().Invoices[0].service_from,null);
+  assert.match(ui.get('bd-date-error').textContent,/Test retry/);
+  await ui.run('saveBillingDraft()');assert.equal(s.tables().Invoices.length,1);assert.equal(s.tables().Invoices[0].service_from,'2027-01-31');
+  const other=setup();other.api.setup();const recurring=setupDraft(other);
+  const recurringUI=cardHarness(r=>other.rpc(r.method,r.params,r.request_id));
+  await recurringUI.run('openBillingDraft('+JSON.stringify(recurring.invoice.invoice_id)+')');
+  assert.equal(recurringUI.get('bd-service_from').disabled,true);
+  assert.equal(recurringUI.get('bd-service_through').disabled,true);
+  assert.doesNotMatch(recurringUI.pane.rendered,/Poista rivi/);
+  const before=other.tables().InvoiceRows;
+  await recurringUI.run('saveBillingDraft()');
+  const update=recurringUI.calls.findLast(x=>x.method==='invoices.updateDraft');assert.equal(update.params.rows,undefined);assert.equal(update.params.patch,undefined);
+  assert.deepEqual(other.tables().InvoiceRows,before);
+});
