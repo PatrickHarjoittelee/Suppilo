@@ -208,7 +208,7 @@ const BillingCore_ = (() => {
       const active=(x)=>x.status==='ACTIVE'&&x.start_on<=as&&(!x.end_on||x.end_on>=as);
       const subs=t.Subscriptions.filter(s=>active(s)&&(!s.resumed_on||s.resumed_on<=as)&&contracts.some(c=>c.contract_id===s.contract_id&&active(c)));
       let mrr=0,arr=0;
-      for(const s of subs){const net=money(s).net_cents;mrr=safe(mrr+(s.cadence==='ANNUAL'?rounded(BigInt(net),12n):net));arr=safe(arr+(s.cadence==='ANNUAL'?net:safe(net*12)));}
+      for(const s of subs){const net=money(s).net_cents;mrr=safe(mrr+(s.cadence==='ANNUAL'?roundedProduct(net,1,12):net));arr=safe(arr+(s.cadence==='ANNUAL'?net:safe(net*12)));}
       return {as_of:as,invoiced_net_cents:sum(issued,'net_cents'),invoiced_gross_cents:sum(issued,'gross_cents'),
         open_cents:open,overdue_cents:overdue,disputed_cents:disputed,credit_balance_cents:credit,
         year_net_cents:sum(issued.filter(i=>i.issue_date?.slice(0,4)===as.slice(0,4)),'net_cents'),
