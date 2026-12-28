@@ -101,3 +101,22 @@ test('production or overlapping test config refused before reading workbook',()=
  ctx.Sheets={Spreadsheets:{get:()=>{throw Error('must not read')}}};
  assert.throws(()=>api.config(),/Testin työkirjat/);
 });
+
+test('receivables: global and scoped reads, posted payments and dispute resolution',()=>{
+ const x=setup(),account_id=x.a.spara_id;
+ assert.equal(x.ok('reskontra.summary',{}).open_cents,0);
+ const inv=x.issue(x.draft()).invoice;
+ x.tables.PaymentAllocations.push({invoice_id:inv.invoice_id,payment_id:'p',amount_cents:4000});
+ x.tables.Payments.push({payment_id:'p',status:'POSTED',amount_cents:4500});
+ const expected=inv.gross_cents-4000;
+ assert.equal(x.ok('invoices.list',{}).items[0].balance_cents,expected);
+ assert.equal(x.ok('reskontra.summary',{}).unallocated_payments[0].remaining_cents,500);
+ x.tables.Invoices[0].dispute_state='DISPUTED';
+ assert.equal(x.ok('reskontra.summary',{}).disputed_cents,expected);
+ x.tables.Invoices[0].dispute_state='RESOLVED';
+ assert.equal(x.ok('reskontra.summary',{as_of:'2027-03-01'}).forecast_cents.overdue,expected);
+ x.tables.BillingAccess.forEach(g=>g.scope_json={account_ids:[account_id]});
+ assert.equal(x.ok('account.summary',{account_id}).totals.open_cents,expected);
+ for(const m of ['invoices.list','reskontra.summary'])assert.equal(x.rpc(m,{}).error.code,'FORBIDDEN');
+ assert.equal(x.rpc('account.summary',{account_id:'OTHER'}).error.code,'FORBIDDEN');
+});
