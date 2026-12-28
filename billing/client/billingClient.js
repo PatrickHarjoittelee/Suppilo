@@ -11,17 +11,19 @@
 // Tämä tiedosto EI tiedä mistä data tulee: #203 kytkee myöhemmin oikean
 // Apps Script -transportin (google.script.run.billingRpc). Toistaiseksi
 // mukana on vain createMockTransport(tables, crm) — laskee vastaukset
-// suoraan synteettisestä testiaineistosta. Rahalaskenta (money/totals)
-// ja laskun tilasiirtymät on tarkoituksella kirjoitettu samoilla
-// säännöillä kuin billing/server/Core.gs, jotta luvut eivät muutu kun
-// #203 kytkee oikean transportin tilalle — TÄMÄ EI OLE Core.gs:n
-// täydellinen kopio: ei rooli-/BillingAccess-tarkistusta, ei
-// Operations-pohjaista idempotenttia uudelleenyritystä, ei
-// RESERVED/ISSUING-välitilaa. Nämä ovat palvelimen omia turvamekanismeja
-// (#203), joita selainmockissa ei ole mielekästä jäljitellä — UI:n
-// kannalta merkityksellinen käyttäytyminen (summat, validointi,
-// DRAFT→ISSUED-siirtymä) on sama. Ei tuotantolähetyksiä, ei oikeita
-// maksutietoja.
+// suoraan synteettisestä testiaineistosta. Rahalaskenta (money/totals),
+// laskun tilasiirtymät JA metodikohtainen roolivaatimus (ROLES, ks. alla)
+// on tarkoituksella kirjoitettu samoilla säännöillä kuin
+// billing/server/Core.gs, jotta käytös ei muutu kun #203 kytkee oikean
+// transportin tilalle — TÄMÄ EI OLE Core.gs:n täydellinen kopio: ei
+// BillingAccess-taulun/oikean käyttäjätunnistuksen varaista tarkistusta
+// (setActorRoles on puhtaasti testaus-/UI-kehitystyökalu, ei
+// turvamekanismi), ei Operations-pohjaista idempotenttia
+// uudelleenyritystä, ei RESERVED/ISSUING-välitilaa. Nämä ovat palvelimen
+// omia turvamekanismeja (#203), joita selainmockissa ei ole mielekästä
+// jäljitellä — UI:n kannalta merkityksellinen käyttäytyminen (summat,
+// validointi, DRAFT→ISSUED-siirtymä, FORBIDDEN väärällä roolilla) on
+// sama. Ei tuotantolähetyksiä, ei oikeita maksutietoja.
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
   else root.billingClient = factory();
@@ -316,10 +318,29 @@
       'invoices.createDraft': invoicesCreateDraft, 'invoices.updateDraft': invoicesUpdateDraft,
       'invoices.preview': invoicesPreview, 'invoices.issue': invoicesIssue, 'invoices.abandonDraft': invoicesAbandonDraft
     };
-    return function mockTransport(request) {
+    // Sama taulukko kuin Core.gs:n roles-olio (vain ne metodit jotka mock
+    // toteuttaa). account.summary ei ole listassa — se ei ole vielä Core.gs:n
+    // puolella toteutettu/suojattu metodi, ei siis tässäkään.
+    var ROLES = {
+      'products.list': ['viewer', 'editor'], 'products.save': ['editor'],
+      'invoices.list': ['viewer', 'editor', 'approver', 'accountant'], 'invoices.get': ['viewer', 'editor', 'approver', 'accountant'],
+      'invoices.preview': ['viewer', 'editor', 'approver'], 'invoices.createDraft': ['editor'], 'invoices.updateDraft': ['editor'],
+      'invoices.issue': ['approver'], 'invoices.abandonDraft': ['editor', 'approver']
+    };
+    // null = rajoittamaton (kaikki roolit) — oletus, jotta olemassa oleva
+    // UI/testit (osat 1-2) eivät tarvitse mitään roolinvalintaa toimiakseen.
+    // setActorRoles(['viewer']) jäljittää oikeasti rajatun käyttäjän #205
+    // osan 3 roolitestausta varten.
+    var activeRoles = null;
+    function setActorRoles(roles) { activeRoles = roles; }
+    return Object.assign(function mockTransport(request) {
       var handler = handlers[request.method];
       var result;
       try {
+        var required = ROLES[request.method];
+        if (handler && required && activeRoles && !activeRoles.some(function (r) { return required.indexOf(r) >= 0; })) {
+          throw new BillingMockError(errResult('FORBIDDEN', 'Ei laskutusoikeutta tähän toimintoon (' + request.method + ')'));
+        }
         result = handler ? handler(request.params || {}) : errResult('NOT_READY', 'Metodia ei vielä toteutettu mock-transportissa: ' + request.method);
       } catch (e) {
         result = (e instanceof BillingMockError) ? e.result : errResult('INTERNAL', String((e && e.message) || e));
@@ -327,7 +348,7 @@
       result.request_id = request.request_id;
       result.api_version = 1;
       return Promise.resolve(result);
-    };
+    }, { setActorRoles: setActorRoles });
   }
 
   // ── Julkinen adapteri ───────────────────────────────────────────────────
@@ -347,5 +368,11 @@
     });
   }
 
-  return { call: call, setTransport: setTransport, useMockFixture: useMockFixture, createMockTransport: createMockTransport };
+  // Vain mock-transportilla merkitystä — oikealla transportilla (#203)
+  // rooli tulee palvelimen omasta BillingAccess-tarkistuksesta eikä
+  // selaimen pidä pystyä vaikuttamaan siihen. Ei-mock-transportilla
+  // tämä on hiljainen no-op.
+  function setActorRoles(roles) { if (activeTransport && activeTransport.setActorRoles) activeTransport.setActorRoles(roles); }
+
+  return { call: call, setTransport: setTransport, useMockFixture: useMockFixture, createMockTransport: createMockTransport, setActorRoles: setActorRoles };
 });
