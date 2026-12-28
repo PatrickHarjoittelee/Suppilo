@@ -63,7 +63,7 @@ function setup(){
   const mockFolder={getName:()=> 'SUPPILO BILLING ARCHIVE TEST',getFilesByName:name=>enumeration([...files.values()].filter(f=>f.name===name)),createFile:blob=>{
     assert.equal(held,false,'archive I/O must be outside script lock');
     assert.match(blob.name,/^suppilo-TEST-/);assert.match(blob.html,/TESTI/);
-    const file={name:blob.name,html:blob.html,getId:()=>file.name,getBlob:()=>({getBytes:()=>Buffer.from(blob.html)})};
+    const file={name:blob.name,html:blob.html,getId:()=>file.name,getBlob:()=>({getBytes:()=>Buffer.from('%PDF-'+blob.html)})};
     files.set(blob.name,file);archives++;return file;
   }};
   const blob=html=>({html,name:'',getAs(type){assert.equal(type,'application/pdf');return this;},setName(n){this.name=n;return this;}});
@@ -77,7 +77,7 @@ function setup(){
     DriveApp:{getFolderById:id=>{assert.equal(id,'TEST-ARCHIVE');return mockFolder;}},
     GmailApp:{sendEmail:()=>assert.fail('no real mail')},MailApp:{sendEmail:()=>assert.fail('no real mail')}
   });
-  const api=vm.runInContext(script+'\n;({rpc:billingRpc,setup:setupBillingTest_,read:billingReadTables_})',context);
+  const api=vm.runInContext(script+'\n;({rpc:billingRpc,setup:setupBillingTest_,read:billingReadTables_,smoke:runBillingSmokeTest_})',context);
   function rpc(method,params,request_id=crypto.randomUUID()){return clone(api.rpc({method,params,request_id,api_version:1}));}
   function ok(...args){const r=rpc(...args);assert.equal(r.ok,true,JSON.stringify(r));return r.data;}
   function tables(){return clone(api.read('BILL-TEST',metadata('BILL-TEST').sheets.map(s=>s.properties)));}
@@ -323,4 +323,17 @@ test('#203 actual card repeats the exact uncertain date-patch, not newly assembl
   const patches=ui.calls.filter(x=>x.method==='invoices.updateDraft');
   assert.equal(patches.length,2);assert.deepEqual(patches[0].params,patches[1].params);
   assert.equal(s.tables().Invoices[0].service_from,'2027-01-31');
+});
+
+test('#203 owner-only manual Google rehearsal runs exact production source against isolated adapters, safely repeats',()=>{
+  const s=setup();
+  s.actor(viewer);assert.throws(()=>s.api.smoke(),/Vain testinomistaja/);assert.equal(s.writes,0);
+  s.actor(owner);const r=clone(s.api.smoke());
+  assert.equal(r.test_only,true);assert.equal(r.balance_cents,5000);assert.equal(r.pdf_verified,true);
+  assert.equal(r.dispatch_state,'SIMULATED');assert.equal(r.duplicate_import_blocked,true);assert.equal(r.export_verified,true);
+  const t=s.tables();assert.equal(t.Invoices.length,2);assert.equal(t.Payments.length,1);assert.equal(s.archives,1);
+  assert.deepEqual(clone(s.api.smoke()),r);
+  assert.equal(s.tables().Invoices.length,2);assert.equal(s.tables().Payments.length,1);assert.equal(s.archives,1);
+  assert.equal(s.tables().Dispatches.filter(d=>d.state==='SIMULATED').length,1);
+  assert.deepEqual(s.books.get('CRM-TEST').sheets,s.crmBefore);
 });

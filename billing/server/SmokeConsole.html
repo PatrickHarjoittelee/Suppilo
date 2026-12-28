@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="fi">
+<head><base target="_top"><meta name="viewport" content="width=device-width, initial-scale=1"><meta charset="utf-8">
+<style>body{font-family:system-ui;background:#f4f8f6;padding:20px;max-width:680px;margin:auto}section{background:white;border:1px solid #d5e0dc;border-radius:12px;padding:20px}button{padding:10px 14px;margin:6px 0;border:0;border-radius:7px;background:#215b44;color:white}pre{white-space:pre-wrap;overflow-wrap:anywhere} .warn{color:#8b4a0b;font-weight:600}</style>
+</head>
+<body><section><h1>Suppilo – eristetty TEST</h1>
+<p class="warn">Vain synteettiset tiedot. Ei oikeita laskuja, maksuja, lähetyksiä tai tuotanto-CRM:n käyttöä.</p>
+<p>Tarkista että oikea Google-palvelu palauttaa saman testisaldon laskutuksen ja reskontran näkymistä.</p>
+<button id="check">Tarkista palveluyhteys</button>
+<pre id="result" aria-live="polite">Ei tarkistettu.</pre>
+<p>Varsinainen testiketju ajetaan erikseen omistajana Apps Script -editorissa, ei tällä sivulla.</p>
+</section>
+<?!= includeBillingClient_(); ?>
+<script>
+document.getElementById('check').addEventListener('click',async function(){
+  const out=document.getElementById('result'),button=this;
+  button.disabled=true;out.textContent='Tarkistetaan…';
+  try{
+    if(!window.google?.script?.run)throw Error('Autentikoitu HtmlService-yhteys puuttuu.');
+    billingClient.setTransport(billingClient.createGoogleScriptTransport(google.script.run));
+    const a=await billingClient.call('account.summary',{account_id:'ID99990001'});
+    const r=await billingClient.call('reskontra.summary',{});
+    if(!a.ok||!r.ok){out.textContent='Palvelu ei ole valmis ('+(!a.ok?a.error.code:r.error.code)+').';return;}
+    const same=a.data.totals.open_cents===r.data.open_cents;
+    out.textContent=JSON.stringify({test_only:true,account_open_eur:a.data.totals.open_cents/100,reskontra_open_eur:r.data.open_cents/100,same,as_of:r.data.as_of},null,2);
+  }catch(e){out.textContent='Testiyhteys epäonnistui.';}
+  finally{button.disabled=false;}
+});
+</script></body></html>
