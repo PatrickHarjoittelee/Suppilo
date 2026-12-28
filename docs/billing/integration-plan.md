@@ -36,3 +36,26 @@ Ennen tuotantoa omistajan ja kirjanpitäjän hyväksyntä: aloitussarja ja nykyi
 `node --test tests/billing-integration.test.cjs` ajaa varsinainen `billingRpc` → `billingConfig_` → Sheets-adapteri → sopimukset/kausiluonnos → laskun vahvistus → arkisto → SIMULATED-toimitus → osahyvitys käyttäen muistissa toteutettua Google API -jäljitelmää. Se tarkistaa taulujen alustuksen idempotenssin, atomisen kirjoituspayloadin, lukon, oikeudet, tuotantotunnisteen eston ennen lukua, CRM-lähteen muuttumattomuuden, uudelleenlähetyksen, tuntemattoman kuittauksen ja varatun laskun palautuksen. Arkisto sisältää mock-HTML:n, ei oikeaa PDF-tiedostoa. Varmuuskopio/palautus on tässä VM:n datan snapshotin palautus, ei oikea Google Drive -palautusharjoitus.
 
 Aiempi omistajan yksityinen synteettinen fixture-työkirja on v1-rakenteen esimerkki, ei moottorin runtime. #206:n asennus vaatii eri tyhjän runtime-testityökirjan tarkalla nimellä SUPPILO BILLING TEST, eri synteettisen CRM-otoksen nimellä SUPPILO CRM SYNTHETIC TEST, yksityisen TEST-arkiston, omistajaroolien alustuksen sekä versionhallittu erillinen GAS-projekti. Älä nimeä fixturea runtimeksi tai aseta samaa numerojärjestystä jo ISSUED-esimerkkiriveille. Älä kopioi tuotanto-CRM:tä tai tuo sen tietoja testiin. Varsinainen Google-deployment, API-oikeudet, PDF-renderöinti ja selain-/Android-transporti eivät olleet tämän testin osana. #205/#208:n valmistuttua lisätään kortin ja reskontran hyväksyntätestit, erityisesti 100−40−10=50 ja 40 € oikaisu/riidat; #203 jää avoimeksi.
+
+### #203: selainmock ja autentikoitu transport erillään (28.12.2026)
+
+Normaali `crm.html` ei enää lataa tai aktivoi `billing-dev-fixture.js`:ää. Ilman
+palveluyhteyttä näkyy NOT_READY, ei testisaldoja, eikä laskuluonnoksen
+avauspainiketta näytetä. Eristetyn synteettisen testisivun ajuri voi ladata
+fixture-scriptin ja kutsua erikseen `activateBillingDevFixture()` (ei oikean
+CRM:n testaukseen). Myös tällöin kopio on uusi jokaisella aktivoinnilla.
+`billingClient.createGoogleScriptTransport(google.script.run)` on valmis
+sovitin vain autentikoidulle HtmlService-sivulle; sitä ei oteta automaattisesti
+käyttöön GitHub Pagesilla. Pyyntö sisältää vain v1 RPC-tuplen, ei itse ilmoitettua
+käyttäjäidentiteettiä. Virheellinen/puuttuva vastaus palauttaa UNKNOWN_OUTCOME
+samalla request_id:llä ja ilman automaattista uusintaa. Käyttöliittymän pysyvä
+pending-tila ja operations.get-tarkistus ennen uutta mutaatiota ovat edelleen
+julkaisuportti. Ei käyttöönotettua GAS-projektia, oikeita lähetyksiä tai uusia
+Google-oikeuksia tässä osavaiheessa.
+
+GitHub main 6f8d49e: #219–221:n laskenta ja CSV on mockissa testattu;
+account.summary, reskontra.summary, payments.import/allocate,
+exports.create/get ja tilien yli rajattu invoices.list puuttuvat vielä
+varsinaisesta billingRpc-palvelusta. Näiden toteutus ja #203:n aito
+läpimenotesti ovat erikseen avoinna. Älä käytä mock-tuloksia tuotannon
+laskutusvalmiutena.

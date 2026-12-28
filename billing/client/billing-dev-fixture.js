@@ -4,10 +4,9 @@
 // tests/billing-dev-fixture-sync.test.cjs varmistaa ettei tämä pääse
 // hiljaa eroamaan kanonisesta fixturesta.
 //
-// Tämä EI ole oikeaa tuotantodataa: ainoa tili jolle on laskutustietoja on
-// synteettinen ID99990001 ("Synteettinen Asiakas Oy"), joka ei vastaa
-// mitään oikeaa spara_id:tä. Jokainen oikea tili näyttää tyhjän
-// "Ei laskutustietoja" -tilan, kunnes #203 kytkee oikean transportin.
+// Tämä EI ole oikeaa tuotantodataa. Tavallinen CRM ei lataa tätä tiedostoa.
+// Testiajuri lataa sen erikseen ja kutsuu activateBillingDevFixture() vain
+// eristetyssä synteettisessä sivussa. Pelkkä scriptin lataus ei kytke mockia.
 (function () {
   'use strict';
   if (typeof billingClient === 'undefined') return;
@@ -55,5 +54,10 @@
     "contacts": [{"id":"YH-TEST-1","tili_id":"ID99990001","nimi":"Testiyhteyshenkilö","sahkoposti":"test@example.invalid"}],
     "deals": [{"tili_id":"ID99990001","id":"TK-TEST-1","tyyppi":"kauppa","arvo":100,"arr":1200}]
   };
-  billingClient.useMockFixture(BILLING_DEV_FIXTURE_TABLES, BILLING_DEV_FIXTURE_CRM);
+  globalThis.activateBillingDevFixture = function () {
+    billingClient.useMockFixture(
+      JSON.parse(JSON.stringify(BILLING_DEV_FIXTURE_TABLES)),
+      JSON.parse(JSON.stringify(BILLING_DEV_FIXTURE_CRM))
+    );
+  };
 })();
