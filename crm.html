@@ -1131,6 +1131,7 @@
         <div class="mtab" data-mt="tehtavat">Tehtävät</div>
         <div class="mtab" data-mt="historia">Historia</div>
         <div class="mtab" data-mt="yhteyshenkilot">Yhteyshenkilöt</div>
+        <div class="mtab" data-mt="laskutus">Laskutus</div>
       </div>
       <div class="mtab-content active" id="mt-info">
         <div id="tili-status-bar" style="display:flex;align-items:center;gap:8px;padding:10px 12px;background:var(--bg3);border-bottom:1px solid var(--border);flex-wrap:wrap">
@@ -1245,6 +1246,9 @@
       </div>
       <div class="mtab-content" id="mt-yhteyshenkilot">
         <div id="mt-info-contacts"></div>
+      </div>
+      <div class="mtab-content" id="mt-laskutus">
+        <div id="billing-summary"></div>
       </div>
     </div>
   </div>
@@ -1491,7 +1495,7 @@
 // Nostetaan tätä joka kerta kun crm.html muuttuu — helpottaa sen
 // tarkistamista onko selaimessa uusin versio vai vanha välimuistiin
 // jäänyt kopio. Näkyy kirjautumisruudussa ja Asetuksissa.
-const BUILD_ID = '2026-11-23.2';
+const BUILD_ID = '2026-12-28.1';
 applyDashboardThemeAttr();
 document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('.build-marker-text').forEach(el => el.textContent = 'Versio: '+BUILD_ID);
@@ -6205,6 +6209,7 @@ function openModal(sid) {
   renderActivities(p);
   renderTiedotEdit(p);
   renderContactsInTiedot(p);
+  renderBillingSummary(p);
   document.getElementById('modal-overlay').classList.remove('hidden');
 }
 function closeModal() {
@@ -7809,6 +7814,57 @@ function renderContactsInTiedot(p) {
         <button class="btn btn-primary btn-sm" onclick="saveNewContact()">+ Lisää</button>
       </div>
     </div>`;
+}
+
+// ── Laskutus (#205) ──────────────────────────────────────────────────────────
+// Kutsutaan openModal():sta samaan tapaan kuin renderActivities/
+// renderContactsInTiedot (eager, ei odota välilehden klikkausta — sama
+// konventio kuin muillakin mtab-paneeleilla tässä modaalissa). billingClient
+// on toistaiseksi mock-transportilla (ks. billing/client/billing-dev-fixture.js);
+// jokainen tili jota ei löydy sieltä näyttää tyhjän "Ei laskutustietoja"
+// -tilan, ei virhettä eikä keksittyjä lukuja.
+let billingSummaryRequestSeq=0;
+async function renderBillingSummary(p) {
+  const el=document.getElementById('billing-summary'); if (!el) return;
+  const sid=p.spara_id;
+  const seq=++billingSummaryRequestSeq;
+  el.innerHTML='<div class="empty" style="padding:16px">Ladataan laskutustietoja…</div>';
+  if (typeof billingClient==='undefined') {
+    el.innerHTML='<div class="empty" style="padding:16px;color:var(--red)">Laskutusmoduuli ei latautunut (billingClient puuttuu).</div>';
+    return;
+  }
+  let res;
+  try { res=await billingClient.call('account.summary',{account_id:sid}); }
+  catch(e) { res={ok:false,error:{code:'INTERNAL',message:String(e&&e.message||e)}}; }
+  // currentId on voinut vaihtua (käyttäjä avasi toisen tilin) kesken odotuksen,
+  // tai tämä on jo vanhentunut kutsu uudemman rinnalla (nopea tilinvaihto) —
+  // kummassakaan tapauksessa ei päivitetä enää näkyvissä olevaa paneelia.
+  if (currentId!==sid || seq!==billingSummaryRequestSeq) return;
+  if (!res.ok) {
+    el.innerHTML=`<div class="empty" style="padding:16px;color:var(--red)">Laskutustietojen haku epäonnistui (${esc(res.error.code)}): ${esc(res.error.message||'')}</div>`;
+    return;
+  }
+  const t=res.data.totals;
+  if (!t) {
+    el.innerHTML='<div class="empty" style="padding:16px">Ei laskutustietoja tälle tilille. Laskutus on vielä testivaiheessa (mock-data).</div>';
+    return;
+  }
+  const f=(label,val)=>val==null?'':`<div class="info-block"><div class="info-label">${label}</div><div class="info-value">${val}</div></div>`;
+  el.innerHTML=`
+    <div class="cs-title">Laskutusyhteenveto</div>
+    <div class="info-grid">
+      ${f('Laskutettu netto (veroton)',fmtEur(t.invoiced_net_cents/100))}
+      ${f('Laskutettu brutto (sis. alv)',fmtEur(t.invoiced_gross_cents/100))}
+      ${f('Avoinna',fmtEur(t.open_cents/100))}
+      ${f('Erääntynyt',t.overdue_cents?`<span style="color:var(--red);font-weight:700">${fmtEur(t.overdue_cents/100)}</span>`:fmtEur(0))}
+      ${t.disputed_cents?f('Riitautettu',fmtEur(t.disputed_cents/100)):''}
+      ${t.credit_balance_cents?f('Hyvityssaldo (asiakkaalle)',fmtEur(t.credit_balance_cents/100)):''}
+      ${f('Kuluva vuosi (netto)',fmtEur(t.year_net_cents/100))}
+      ${f('MRR',fmtEur(t.mrr_net_cents/100)+'/kk')}
+      ${f('ARR',fmtEur(t.arr_net_cents/100)+'/v')}
+      ${f('Seuraava laskutuspäivä',t.next_charge_on?fmtDateShort(t.next_charge_on):'–')}
+    </div>
+    <div style="font-size:11px;color:var(--text2);margin-top:10px">⚠ Testidata — mock-transportti, ei oikeaa laskutusjärjestelmää vielä kytketty (ks. #203).</div>`;
 }
 
 // Ei aiemmin tarkistettu lainkaan onko samanniminen yhteyshenkilö jo
@@ -12165,6 +12221,12 @@ async function saveGlobalTask() {
      toimii normaalisti samassa dokumentissa. -->
 <script src="etj-contract.js?v=2026-10-28.1"></script>
 <script src="media-seuranta.js?v=2026-11-07.1"></script>
+<!-- Laskutus (#205, ks. docs/billing/README.md) — sama lataustapa kuin
+     yllä: tavallinen script pääsovelluksen jälkeen, ei iframeä/moduulia.
+     billingClient on vasta mock-transportilla (ei real Apps Script -
+     yhteyttä, ks. #203); crm.html kytkee mock-fixturen heti perään. -->
+<script src="billing/client/billingClient.js?v=2026-12-28.1"></script>
+<script src="billing/client/billing-dev-fixture.js?v=2026-12-28.1"></script>
 
 </body>
 </html>
