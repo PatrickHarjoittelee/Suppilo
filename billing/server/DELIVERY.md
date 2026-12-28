@@ -1,0 +1,6 @@
+# PDF ja arkistointi (#207)
+Vain erillisessä TEST-projektissa. Aseta BILLING_TEST_ARCHIVE_FOLDER_ID yksityiseen kansioon nimeltä SUPPILO BILLING ARCHIVE TEST. Älä käytä tuotantokansiota. Drive-scope lisätty vain tämän testiprojektin manifestiin; ei käyttöönottoa eikä Gmail-scopea. DriveApp ja HTML→PDF-muunnos testataan oikeassa synteettisessä Google-projektissa; Node-testit tarkistavat HTML:n, tilat ja mock-arkiston, eivät PDF-renderöinnin sivutusta.
+- pdf.archive lukee vahvistetun snapshotin, tarkistaa immutable_hashin, varaa yksilöllisen dispatchin, luo PDF:n lukon ulkopuolella, tallentaa Drive ID:n ja SHA-256:n. Sama lasku palauttaa saman arkiston. Keskeytyksessä käytä samaa request_id:tä. Jos tiedosto löytyy, ota se vastaan; jos tulos epäselvä, ei automaattista uutta tiedostoa.
+- dispatches.send vaatii confirm_send=true, expected_version, archive_hash, EMAIL ja snapshotia vastaavan .invalid-vastaanottajan. Ainoa tulos SIMULATED; sent_at = null. Ei Gmail-kutsua. Uusinta ei tee ylimääräistä toimitusta.
+- operations.get toimii myös toimitusoperaatioille. dispatches.get näyttää toimitusrivin valtuutetulle käyttäjälle. E-invoice ja todellinen sähköpostilähetys myöhemmässä erillisessä integraatiopäätöksessä.
+- Rollback: sulje testideployment ja poista Drive-scope tästä testiprojektista. Säilytä dispatch-loki ja PDF-arkisto.
