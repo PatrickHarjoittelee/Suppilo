@@ -1506,7 +1506,7 @@
 // Nostetaan tätä joka kerta kun crm.html muuttuu — helpottaa sen
 // tarkistamista onko selaimessa uusin versio vai vanha välimuistiin
 // jäänyt kopio. Näkyy kirjautumisruudussa ja Asetuksissa.
-const BUILD_ID = '2026-12-28.4';
+const BUILD_ID = '2026-12-28.5';
 applyDashboardThemeAttr();
 document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('.build-marker-text').forEach(el => el.textContent = 'Versio: '+BUILD_ID);
@@ -7937,13 +7937,98 @@ async function renderReskontra() {
       ${!disputed?`<button class="btn btn-ghost btn-sm" onclick="toggleReskontraReminderDraft('${esc(inv.invoice_id)}')">${draftOpen?'Piilota':'Tee muistutusluonnos'}</button>`:''}
     </div>`;
   }).join('');
+  // #208 osa 2: kohdistamattomien suoritusten jono + käsin kohdistus.
+  // Kullekin maksulle oma lasku-select (optioiden data-version mahdollistaa
+  // oikean expected_versionin payments.allocate-kutsuun).
+  const invoiceOptions=open.map(inv=>`<option value="${esc(inv.invoice_id)}" data-version="${inv.version}">${esc(inv.account_name||inv.account_id)} — ${esc(inv.invoice_number||inv.invoice_id)} (${fmtEur(inv.balance_cents/100)})</option>`).join('');
+  const unallocatedRows=(s.unallocated_payments||[]).map(pm=>`<div class="dash-item">
+      <div class="dash-item-date">${pm.booking_date?fmtDateShort(pm.booking_date):'–'}</div>
+      <div style="flex:1">
+        <div class="dash-item-name">Viite: ${esc(pm.reference||'–')}</div>
+        <div class="dash-item-task">Kohdistamatta: ${fmtEur(pm.remaining_cents/100)} / ${fmtEur(pm.amount_cents/100)}</div>
+        <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;align-items:center">
+          <select class="form-control" id="rk-alloc-inv-${esc(pm.payment_id)}" style="width:240px"><option value="">— valitse lasku —</option>${invoiceOptions}</select>
+          <input class="form-control" type="text" inputmode="decimal" id="rk-alloc-amt-${esc(pm.payment_id)}" style="width:80px" value="${(pm.remaining_cents/100).toFixed(2)}">
+          <button class="btn btn-primary btn-sm" onclick="allocateReskontraPayment('${esc(pm.payment_id)}')">Kohdista</button>
+        </div>
+      </div>
+    </div>`).join('');
   el.innerHTML=summaryHtml+`<div class="section-divider"></div>
     <div class="cs-title">Avoimet ja erääntyneet laskut (${open.length})</div>
     <div>${rows||'<div class="empty" style="padding:10px;font-size:12px">Ei avoimia laskuja</div>'}</div>
-    <div style="font-size:11px;color:var(--text2);margin-top:10px">⚠ Testidata — mock-transportti, ei oikeaa laskutusjärjestelmää vielä kytketty (ks. #203). Muistutukset ovat simuloituja, ei oikeita lähetyksiä.</div>`;
+    <div class="section-divider"></div>
+    <div class="cs-title">Kohdistamattomat suoritukset (${(s.unallocated_payments||[]).length})</div>
+    <div>${unallocatedRows||'<div class="empty" style="padding:10px;font-size:12px">Ei kohdistamattomia suorituksia</div>'}</div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;align-items:flex-end">
+      <div class="form-group" style="margin:0;flex:1;min-width:260px"><label>Tuo suorituksia (testidata, JSON-taulukko)</label>
+        <textarea class="form-control" id="rk-import-json" rows="2" placeholder='[{"external_account_key":"TEST","external_transaction_id":"TX-1","amount_cents":5000,"booking_date":"2027-01-20","reference":"9000014"}]'></textarea>
+      </div>
+      <button class="btn btn-ghost btn-sm" id="rk-import-btn" onclick="importReskontraPayments()">Tuo</button>
+    </div>
+    <div class="section-divider"></div>
+    <div class="cs-title">Kirjanpitovienti (CSV — ehdotettu muoto, vahvistetaan kirjanpitäjän kanssa ennen tuotantoa)</div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:flex-end">
+      <div class="form-group" style="margin:0"><label>Alkaen</label><input class="form-control" type="date" id="rk-export-from" style="width:150px"></div>
+      <div class="form-group" style="margin:0"><label>Päättyen (ei sis.)</label><input class="form-control" type="date" id="rk-export-to" style="width:150px"></div>
+      <button class="btn btn-primary btn-sm" id="rk-export-btn" onclick="createReskontraExport()">Vie CSV</button>
+    </div>
+    <div id="rk-export-result" style="margin-top:10px"></div>
+    <div style="font-size:11px;color:var(--text2);margin-top:10px">⚠ Testidata — mock-transportti, ei oikeaa laskutusjärjestelmää vielä kytketty (ks. #203). Muistutukset ovat simuloituja, ei oikeita lähetyksiä. Vienti ei sisällä DRAFT-luonnoksia/ennusteita, vain vahvistettuja laskuja ja kirjattuja suorituksia jaksolta.</div>`;
   // Luonnokset jotka olivat jo auki re-renderin jälkeen (esim. toinen rivi
   // suljettiin) ladataan uudelleen, koska DOM nollautui innerHTML-vaihdossa.
   reskontraOpenDrafts.forEach(id=>loadReskontraReminderDraft(id));
+}
+async function importReskontraPayments() {
+  const btn=document.getElementById('rk-import-btn'); if (btn?.disabled) return;
+  const raw=(document.getElementById('rk-import-json')?.value||'').trim();
+  if (!raw) { showToast('Liitä JSON-taulukko tapahtumista','error'); return; }
+  let transactions;
+  try { transactions=JSON.parse(raw); if (!Array.isArray(transactions)) throw new Error('syötteen on oltava taulukko'); }
+  catch(e) { showToast('Virheellinen JSON: '+e.message,'error'); return; }
+  if (btn) { btn.disabled=true; btn.textContent='Tuodaan…'; }
+  try {
+    const res=await billingClient.call('payments.import',{source:'MANUAL_TEST',batch_id:'B-'+Date.now(),transactions});
+    if (!res.ok) { showToast(`Tuonti epäonnistui (${res.error.code}): ${res.error.message||''}`,'error'); return; }
+    showToast(`Tuotu: ${res.data.accepted.length} hyväksytty, ${res.data.duplicates.length} duplikaattia (ei muuttanut saldoa), ${res.data.unmatched.length} kohdistamatta`,'success');
+    renderReskontra();
+  } finally { if (btn) { btn.disabled=false; btn.textContent='Tuo'; } }
+}
+async function allocateReskontraPayment(paymentId) {
+  const sel=document.getElementById('rk-alloc-inv-'+paymentId);
+  const amtEl=document.getElementById('rk-alloc-amt-'+paymentId);
+  const invoiceId=sel?.value;
+  if (!invoiceId) { showToast('Valitse kohdistettava lasku','error'); return; }
+  const version=parseInt(sel.selectedOptions[0].dataset.version,10);
+  const amountEur=parseFloat((amtEl?.value||'').replace(',','.'));
+  if (!Number.isFinite(amountEur)||amountEur<=0) { showToast('Virheellinen summa','error'); return; }
+  const res=await billingClient.call('payments.allocate',{payment_id:paymentId,invoice_id:invoiceId,amount_cents:Math.round(amountEur*100),expected_version:version});
+  if (!res.ok) { showToast(`Kohdistus epäonnistui (${res.error.code}): ${res.error.message||''}`,'error'); return; }
+  showToast('Suoritus kohdistettu','success');
+  renderReskontra();
+}
+let reskontraExportCsvCache={};
+async function createReskontraExport() {
+  const from=document.getElementById('rk-export-from')?.value;
+  const to=document.getElementById('rk-export-to')?.value;
+  const out=document.getElementById('rk-export-result');
+  if (!from||!to) { showToast('Valitse vientijakso (alkaen/päättyen)','error'); return; }
+  const btn=document.getElementById('rk-export-btn'); if (btn?.disabled) return;
+  if (btn) { btn.disabled=true; btn.textContent='Viedään…'; }
+  try {
+    const res=await billingClient.call('exports.create',{period_start:from,period_end_exclusive:to,format:'csv'});
+    if (!res.ok) { out.innerHTML=`<div style="color:var(--red)">Vienti epäonnistui (${esc(res.error.code)}): ${esc(res.error.message||'')}</div>`; return; }
+    reskontraExportCsvCache[res.data.export_id]=res.data.csv_text;
+    out.innerHTML=`<div class="info-block"><div class="info-label">Vienti ${esc(res.data.export_id)}</div><div class="info-value">${res.data.row_count} riviä</div></div>
+      <textarea class="form-control" rows="6" style="width:100%;font-family:monospace;font-size:11px;margin-top:6px" readonly>${esc(res.data.csv_text)}</textarea>
+      <button class="btn btn-ghost btn-sm" style="margin-top:6px" onclick="downloadReskontraCsv('${esc(res.data.export_id)}')">Lataa CSV</button>`;
+  } finally { if (btn) { btn.disabled=false; btn.textContent='Vie CSV'; } }
+}
+function downloadReskontraCsv(exportId) {
+  const text=reskontraExportCsvCache[exportId]; if (!text) return;
+  const blob=new Blob([text],{type:'text/csv;charset=utf-8'});
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a'); a.href=url; a.download=`laskutus-vienti-${exportId}.csv`; document.body.appendChild(a); a.click(); a.remove();
+  URL.revokeObjectURL(url);
 }
 function toggleReskontraReminderDraft(invoiceId) {
   if (reskontraOpenDrafts.has(invoiceId)) reskontraOpenDrafts.delete(invoiceId);

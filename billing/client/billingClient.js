@@ -187,12 +187,19 @@
         else forecast.d90plus += balance;
       });
       var mrrNetCents = table('Subscriptions').filter(function (s) { return s.status === 'ACTIVE'; }).reduce(function (a, s) { return a + monthlyNetCents(s); }, 0);
+      // Kohdistamattomien jono (#208: "...ja kohdistamattomien jono") — maksut
+      // joiden kohdistukset eivät vielä kata koko summaa.
+      var unallocated = table('Payments').filter(function (pm) { return pm.status === 'POSTED'; }).map(function (pm) {
+        var allocated = sum(table('PaymentAllocations').filter(function (a) { return a.payment_id === pm.payment_id; }), 'amount_cents');
+        return { payment_id: pm.payment_id, amount_cents: pm.amount_cents, remaining_cents: pm.amount_cents - allocated, reference: pm.reference, booking_date: pm.booking_date };
+      }).filter(function (pm) { return pm.remaining_cents > 0; });
       return {
         ok: true,
         data: {
           as_of: asOf, open_cents: openCents, overdue_cents: overdueCents, disputed_cents: disputedCents,
           forecast_cents: forecast, mrr_net_cents: mrrNetCents, arr_net_cents: mrrNetCents * 12,
-          open_invoice_count: invoices.filter(function (i) { return invoiceBalance(i) > 0; }).length
+          open_invoice_count: invoices.filter(function (i) { return invoiceBalance(i) > 0; }).length,
+          unallocated_payments: unallocated
         }
       };
     }
@@ -378,12 +385,111 @@
       return { ok: true, data: invoiceResult(inv) };
     }
 
+    // ── Suoritukset/kohdistus (#208 osa 2): README §3 "payments.import /
+    // payments.allocate" -sopimus. Tuonti on idempotentti
+    // (source+external_account_key+external_transaction_id uniikki) — sama
+    // tapahtuma uudelleen tuotuna lasketaan duplikaatiksi eikä luo uutta
+    // Payments-riviä eikä muuta saldoa (#208:n testivaatimus "Uusintatuonti
+    // ei muuta saldoa"). Tuonti yrittää automaattikohdistaa viitteen mukaan
+    // avoimeen laskuun; jos ei täsmää, tapahtuma jää kohdistamattomien
+    // jonoon (payments.allocate hoitaa loput käsin).
+    function paymentsImport(params) {
+      var p = params || {};
+      if (!p.source || !Array.isArray(p.transactions) || !p.transactions.length) fail('VALIDATION', 'source ja transactions pakollisia');
+      var accepted = [], duplicates = [], unmatched = [];
+      p.transactions.forEach(function (tx) {
+        if (!tx.external_transaction_id || !Number.isSafeInteger(tx.amount_cents) || !tx.booking_date) { fail('VALIDATION', 'Tapahtumalta puuttuu external_transaction_id, amount_cents tai booking_date'); return; }
+        var dup = table('Payments').find(function (pm) { return pm.source === p.source && pm.external_account_key === (tx.external_account_key || '') && pm.external_transaction_id === tx.external_transaction_id; });
+        if (dup) { duplicates.push(dup.payment_id); return; }
+        var payment = {
+          payment_id: uuid(), source: p.source, external_account_key: tx.external_account_key || '', external_transaction_id: tx.external_transaction_id,
+          currency: tx.currency || 'EUR', amount_cents: tx.amount_cents, booking_date: tx.booking_date, value_date: tx.value_date || tx.booking_date,
+          reference: tx.reference || '', status: 'POSTED', reverses_payment_id: null, version: 1, created_at: new Date().toISOString()
+        };
+        table('Payments').push(payment);
+        accepted.push(payment.payment_id);
+        var inv = tx.reference ? table('Invoices').find(function (i) { return i.kind === 'INVOICE' && i.state === 'ISSUED' && i.reference === tx.reference; }) : null;
+        var bal = inv ? openBalanceOrNull(inv) : null;
+        if (inv && bal > 0 && payment.amount_cents > 0) {
+          table('PaymentAllocations').push({ allocation_id: uuid(), payment_id: payment.payment_id, invoice_id: inv.invoice_id, amount_cents: Math.min(bal, payment.amount_cents), created_at: new Date().toISOString() });
+        } else {
+          unmatched.push(payment.payment_id);
+        }
+      });
+      return { ok: true, data: { accepted: accepted, duplicates: duplicates, unmatched: unmatched } };
+    }
+    function paymentsAllocate(params) {
+      var p = params || {};
+      var payment = must('Payments', 'payment_id', p.payment_id);
+      var inv = must('Invoices', 'invoice_id', p.invoice_id);
+      if (inv.version !== p.expected_version) fail('CONFLICT', 'Lasku on muuttunut, hae tuore versio');
+      if (!Number.isSafeInteger(p.amount_cents) || p.amount_cents <= 0) fail('VALIDATION', 'amount_cents oltava positiivinen kokonaisluku');
+      var allocatedSoFar = sum(table('PaymentAllocations').filter(function (a) { return a.payment_id === payment.payment_id; }), 'amount_cents');
+      if (allocatedSoFar + p.amount_cents > payment.amount_cents) fail('VALIDATION', 'Kohdistus ylittäisi maksun kokonaissumman (liikasuoritus kohdistetaan erikseen)');
+      if (openBalanceOrNull(inv) == null) fail('VALIDATION', 'Laskulle ei voi kohdistaa suoritusta (ei vahvistettu INVOICE)');
+      var allocation = { allocation_id: uuid(), payment_id: payment.payment_id, invoice_id: inv.invoice_id, amount_cents: p.amount_cents, created_at: new Date().toISOString() };
+      table('PaymentAllocations').push(allocation);
+      inv.version++;
+      return { ok: true, data: { allocation: allocation, balance: openBalanceOrNull(inv) } };
+    }
+
+    // ── Kirjanpitovienti (#208 osa 2): README §3 "exports.create/exports.get".
+    // CSV-kentät ovat EHDOTUS — "Sovi kirjanpitäjän kanssa CSV-kentät" on
+    // vielä avoin #208:n tehtävänannossa, ei oikeaa kirjanpitäjää tässä
+    // synteettisessä testivaiheessa. Vie VAIN toteutuneen (ISSUED-laskut,
+    // POSTED-maksut) — ei DRAFT-luonnoksia eikä tulevia kausilaskuennusteita
+    // (#208: "Erota ennuste toteumasta"). Idempotentti per tositetunniste:
+    // sama jakso palauttaa aina saman export_id:n/manifestin, ei luo
+    // kahta vientiä samalle periodille.
+    function csvCell(v) { var s = (v == null ? '' : String(v)).replace(/"/g, '""'); return /[;"\n]/.test(s) ? '"' + s + '"' : s; }
+    function buildExportCsv(invoices, payments) {
+      var header = ['Tositenumero', 'Pvm', 'Tyyppi', 'Tili', 'Viite', 'Netto', 'ALV', 'Brutto', 'Valuutta'];
+      var rows = [header];
+      invoices.forEach(function (inv) {
+        rows.push([
+          inv.invoice_number || inv.invoice_id, inv.issue_date || '', inv.kind === 'CREDIT' ? 'HYVITYS' : 'LASKU',
+          inv.account_id, inv.reference || '', (inv.net_cents / 100).toFixed(2), (inv.vat_cents / 100).toFixed(2), (inv.gross_cents / 100).toFixed(2), inv.currency
+        ]);
+      });
+      payments.forEach(function (pm) {
+        var allocs = table('PaymentAllocations').filter(function (a) { return a.payment_id === pm.payment_id; });
+        var accountId = allocs.length ? (byId('Invoices', 'invoice_id', allocs[0].invoice_id) || {}).account_id || '' : '';
+        rows.push([pm.reference || pm.payment_id, pm.booking_date, 'MAKSU', accountId, pm.reference || '', '', '', (pm.amount_cents / 100).toFixed(2), pm.currency]);
+      });
+      return rows.map(function (r) { return r.map(csvCell).join(';'); }).join('\n');
+    }
+    function exportsCreate(params) {
+      var p = params || {};
+      if (!p.period_start || !p.period_end_exclusive) fail('VALIDATION', 'period_start ja period_end_exclusive pakollisia');
+      if (p.format && p.format !== 'csv') fail('VALIDATION', 'Tuettu format: csv (ehdotus, vahvistetaan kirjanpitäjän kanssa)');
+      var existing = table('ExportBatches').find(function (e) { return e.period_start === p.period_start && e.period_end_exclusive === p.period_end_exclusive; });
+      if (existing) return { ok: true, data: JSON.parse(existing.manifest_json) };
+      var invoices = table('Invoices').filter(function (i) { return i.state === 'ISSUED' && i.issue_date >= p.period_start && i.issue_date < p.period_end_exclusive; });
+      var payments = table('Payments').filter(function (pm) { return pm.status === 'POSTED' && pm.booking_date >= p.period_start && pm.booking_date < p.period_end_exclusive; });
+      var exportId = uuid();
+      var manifest = {
+        export_id: exportId, period_start: p.period_start, period_end_exclusive: p.period_end_exclusive, schema_version: 1,
+        created_at: new Date().toISOString(), status: 'READY',
+        invoice_ids: invoices.map(function (i) { return i.invoice_id; }), payment_ids: payments.map(function (pm) { return pm.payment_id; }),
+        row_count: invoices.length + payments.length, csv_text: buildExportCsv(invoices, payments)
+      };
+      table('ExportBatches').push({ export_id: exportId, period_start: p.period_start, period_end_exclusive: p.period_end_exclusive, schema_version: 1, created_at: manifest.created_at, status: 'READY', file_id: null, file_hash: null, manifest_json: JSON.stringify(manifest), ack_at: null });
+      return { ok: true, data: manifest };
+    }
+    function exportsGet(params) {
+      var p = params || {};
+      var row = must('ExportBatches', 'export_id', p.export_id);
+      return { ok: true, data: JSON.parse(row.manifest_json) };
+    }
+
     var handlers = {
       'account.summary': accountSummary, 'reskontra.summary': reskontraSummary,
       'products.list': productsList, 'products.save': productsSave,
       'invoices.list': invoicesList, 'invoices.get': invoicesGet,
       'invoices.createDraft': invoicesCreateDraft, 'invoices.updateDraft': invoicesUpdateDraft,
-      'invoices.preview': invoicesPreview, 'invoices.issue': invoicesIssue, 'invoices.abandonDraft': invoicesAbandonDraft
+      'invoices.preview': invoicesPreview, 'invoices.issue': invoicesIssue, 'invoices.abandonDraft': invoicesAbandonDraft,
+      'payments.import': paymentsImport, 'payments.allocate': paymentsAllocate,
+      'exports.create': exportsCreate, 'exports.get': exportsGet
     };
     // Sama taulukko kuin Core.gs:n roles-olio (vain ne metodit jotka mock
     // toteuttaa). account.summary ei ole listassa — se ei ole vielä Core.gs:n
@@ -392,7 +498,9 @@
       'products.list': ['viewer', 'editor'], 'products.save': ['editor'],
       'invoices.list': ['viewer', 'editor', 'approver', 'accountant'], 'invoices.get': ['viewer', 'editor', 'approver', 'accountant'],
       'invoices.preview': ['viewer', 'editor', 'approver'], 'invoices.createDraft': ['editor'], 'invoices.updateDraft': ['editor'],
-      'invoices.issue': ['approver'], 'invoices.abandonDraft': ['editor', 'approver']
+      'invoices.issue': ['approver'], 'invoices.abandonDraft': ['editor', 'approver'],
+      'payments.import': ['accountant'], 'payments.allocate': ['accountant'],
+      'exports.create': ['accountant'], 'exports.get': ['accountant']
     };
     // null = rajoittamaton (kaikki roolit) — oletus, jotta olemassa oleva
     // UI/testit (osat 1-2) eivät tarvitse mitään roolinvalintaa toimiakseen.
