@@ -1501,7 +1501,7 @@
 // Nostetaan tätä joka kerta kun crm.html muuttuu — helpottaa sen
 // tarkistamista onko selaimessa uusin versio vai vanha välimuistiin
 // jäänyt kopio. Näkyy kirjautumisruudussa ja Asetuksissa.
-const BUILD_ID = '2026-12-28.2';
+const BUILD_ID = '2026-12-28.3';
 applyDashboardThemeAttr();
 document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('.build-marker-text').forEach(el => el.textContent = 'Versio: '+BUILD_ID);
@@ -7928,7 +7928,11 @@ async function renderBillingInvoices(p) {
   const sid=p.spara_id;
   const res=await billingClient.call('invoices.list',{account_id:sid});
   if (currentId!==sid) return;
-  if (!res.ok) { el.innerHTML=`<div class="empty" style="padding:16px;color:var(--red)">Laskujen haku epäonnistui: ${esc(res.error.message||res.error.code)}</div>`; return; }
+  // "+ Uusi laskuluonnos" EI saa kadota vaikka listan haku epäonnistuisi —
+  // luonnoksen aloittaminen ei riipu invoices.list:n onnistumisesta, joten
+  // nappi renderöidään aina, vain yläpuolinen lista/virhe vaihtelee.
+  const newDraftBtn=`<div style="margin-top:10px"><button class="btn btn-ghost btn-sm" onclick="startNewBillingDraft()">+ Uusi laskuluonnos</button></div>`;
+  if (!res.ok) { el.innerHTML=`<div class="cs-title">Laskut</div><div class="empty" style="padding:16px;color:var(--red)">Laskujen haku epäonnistui: ${esc(res.error.message||res.error.code)}</div>${newDraftBtn}`; return; }
   const items=res.data.items;
   const stateLabel={DRAFT:'Luonnos',ISSUING:'Vahvistetaan…',ISSUED:'Vahvistettu',ABANDONED:'Hylätty'};
   const rows=items.map(inv=>`<div class="dash-item" style="cursor:${inv.state==='DRAFT'?'pointer':'default'}"${inv.state==='DRAFT'?` onclick="openBillingDraft('${inv.invoice_id}')"`:''}>
@@ -7938,7 +7942,7 @@ async function renderBillingInvoices(p) {
   el.innerHTML=`
     <div class="cs-title">Laskut</div>
     <div>${rows||'<div class="empty" style="padding:10px;font-size:12px">Ei laskuja vielä</div>'}</div>
-    <div style="margin-top:10px"><button class="btn btn-ghost btn-sm" onclick="startNewBillingDraft()">+ Uusi laskuluonnos</button></div>`;
+    ${newDraftBtn}`;
 }
 
 // ── Laskutus: luonnos + rivit + esikatselu + vahvistus (#205 osa 2) ─────────
