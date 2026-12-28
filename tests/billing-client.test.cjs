@@ -49,7 +49,7 @@ test('account.summary ilman account_id:tä palauttaa VALIDATION-virheen, ei heit
 
 test('tuntematon metodi palauttaa NOT_READY eikä kaadu', async () => {
   billingClient.useMockFixture(F.tables);
-  const res = await billingClient.call('invoices.issue', { invoice_id: 'X' });
+  const res = await billingClient.call('payments.import', {});
   assert.equal(res.ok, false);
   assert.equal(res.error.code, 'NOT_READY');
 });
