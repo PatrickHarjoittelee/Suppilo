@@ -535,12 +535,34 @@
   function call(method, params, options) {
     var requestId = (options && options.request_id) || uuid();
     if (!activeTransport) {
-      return Promise.resolve({ ok: false, error: { code: 'NOT_READY', message: 'billingClient-transporttia ei ole vielä asetettu' }, request_id: requestId, api_version: 1 });
+      return Promise.resolve({ ok: false, error: { code: 'NOT_READY', message: 'Laskutuspalvelua ei ole vielä liitetty. Testitietoja ei näytetä oikeassa CRM:ssä.' }, request_id: requestId, api_version: 1 });
     }
     var request = { api_version: 1, method: method, request_id: requestId, params: params || {} };
-    return Promise.resolve(activeTransport(request)).catch(function (e) {
-      return { ok: false, error: { code: 'INTERNAL', message: String((e && e.message) || e) }, request_id: requestId, api_version: 1 };
-    });
+    // Kutsu myös synkronisen poikkeuksen varalta Promisen sisältä.
+    // Verkkovirhe tai epäkelpo vastaus EI todista, ettei kirjoitusta tehty.
+    var transport = activeTransport;
+    function unknownOutcome() {
+      return { ok: false, error: { code: 'UNKNOWN_OUTCOME', message: 'Palvelun vastausta ei voitu varmistaa. Tarkista operaation tila ennen uutta pyyntöä.', retryable: false }, request_id: requestId, api_version: 1 };
+    }
+    return Promise.resolve().then(function () { return transport(request); }).then(function (response) {
+      if (!response || response.request_id !== requestId || response.api_version !== 1 ||
+          (response.ok !== true && response.ok !== false) ||
+          (response.ok === true && !Object.prototype.hasOwnProperty.call(response, 'data')) ||
+          (response.ok === false && (!response.error || typeof response.error.code !== 'string'))) return unknownOutcome();
+      return response;
+    }, unknownOutcome);
+  }
+
+  // Käytettävissä ainoastaan Googlen autentikoidussa HtmlService-sivussa.
+  // Ei automaattista kytkentää, ei selaimen lähettämää roolia, identiteettiä,
+  // tokenia tai anonyymia CORS-proxyä. Oikeus tarkistetaan aina serverillä.
+  function createGoogleScriptTransport(scriptRun) {
+    if (!scriptRun || typeof scriptRun.withSuccessHandler !== 'function') throw new TypeError('HtmlService-transportti puuttuu');
+    return function (request) {
+      return new Promise(function (resolve, reject) {
+        scriptRun.withSuccessHandler(resolve).withFailureHandler(reject).billingRpc(request);
+      });
+    };
   }
 
   // Vain mock-transportilla merkitystä — oikealla transportilla (#203)
@@ -549,5 +571,5 @@
   // tämä on hiljainen no-op.
   function setActorRoles(roles) { if (activeTransport && activeTransport.setActorRoles) activeTransport.setActorRoles(roles); }
 
-  return { call: call, setTransport: setTransport, useMockFixture: useMockFixture, createMockTransport: createMockTransport, setActorRoles: setActorRoles };
+  return { call: call, setTransport: setTransport, useMockFixture: useMockFixture, createMockTransport: createMockTransport, createGoogleScriptTransport: createGoogleScriptTransport, setActorRoles: setActorRoles };
 });
