@@ -299,3 +299,28 @@ test('#203 actual RPC list honors cursor for over 50 rows and default business d
   assert.equal(new Set([...first.items,...last.items].map(x=>x.invoice_id)).size,53);
   assert.equal(s.ok('reskontra.summary',{}).as_of,day);
 });
+
+test('#203 actual RPC safely cancels an unseen request, and late original cannot create draft',()=>{
+  const s=setup();s.api.setup();const rid=crypto.randomUUID();
+  const stopped=s.ok('operations.cancelUnseen',{request_id:rid,method:'invoices.createDraft',confirm_cancel_unseen:true});
+  assert.equal(stopped.state,'FAILED_SAFE');
+  assert.equal(s.ok('operations.get',{request_id:rid}).state,'FAILED_SAFE');
+  const late=s.rpc('invoices.createDraft',{account_id:account,currency:'EUR',rows:[line]},rid);
+  assert.equal(late.ok,false);assert.equal(s.tables().Invoices.length,0);
+  const successful=crypto.randomUUID(),draft=s.ok('invoices.createDraft',{account_id:account,currency:'EUR',rows:[line]},successful);
+  assert.equal(s.ok('operations.cancelUnseen',{request_id:successful,method:'invoices.createDraft',confirm_cancel_unseen:true}).state,'COMMITTED');
+  assert.equal(s.tables().Invoices[0].invoice_id,draft.invoice.invoice_id);
+  assert.equal(s.tables().Invoices.length,1);
+});
+
+test('#203 actual card repeats the exact uncertain date-patch, not newly assembled rows',async()=>{
+  const s=setup();s.api.setup();let failure=true;
+  const ui=cardHarness(r=>{if(failure&&r.method==='invoices.updateDraft'){failure=false;return {ok:false,error:{code:'UNKNOWN_OUTCOME',message:'Test lost response'},request_id:r.request_id,api_version:1};}return s.rpc(r.method,r.params,r.request_id);});
+  ui.run('startNewBillingDraft()');ui.set('bd-service_from','2027-01-31');
+  ui.set('bd-maara','1');ui.set('bd-kuvaus','Testi');ui.set('bd-ahinta','79,68');ui.run('addBillingDraftRow()');
+  await ui.run('saveBillingDraft()');assert.equal(s.tables().Invoices.length,1);
+  await ui.run('saveBillingDraft()');
+  const patches=ui.calls.filter(x=>x.method==='invoices.updateDraft');
+  assert.equal(patches.length,2);assert.deepEqual(patches[0].params,patches[1].params);
+  assert.equal(s.tables().Invoices[0].service_from,'2027-01-31');
+});

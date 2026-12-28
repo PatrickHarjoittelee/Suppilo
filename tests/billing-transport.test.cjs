@@ -138,3 +138,22 @@ test('reskontra actual UI loads all pages and blocks reminder after dispute or b
   assert.match(toasts.at(-1)[0],/Saldo muuttui/);
   assert.equal(calls.includes('dispatches.send'),false);
 });
+
+test('explicit review releases missing request only after server tombstone, blocking late writes',async()=>{
+  const p=platform(),calls=[],stopped=new Set();
+  const runner={withSuccessHandler(success){return {withFailureHandler(fail){return {billingRpc(req){
+    calls.push(req);
+    if(req.method==='operations.get')return success({ok:false,error:{code:'NOT_FOUND'},request_id:req.request_id,api_version:1});
+    if(req.method==='operations.cancelUnseen'){
+      stopped.add(req.params.request_id);
+      return success({ok:true,data:{request_id:req.params.request_id,state:'FAILED_SAFE'},request_id:req.request_id,api_version:1});
+    }
+    fail(Error('lost prior request'));
+  }};}};}};
+  const client=freshClient().billingClient;client.setTransport(client.createGoogleScriptTransport(runner,p));
+  const result=await client.call('invoices.createDraft',{account_id:'ID-TEST',rows:[]});
+  assert.equal(result.error.code,'UNKNOWN_OUTCOME');
+  const status=await client.reviewPending();assert.equal(status.state,'CANCELLED_UNSEEN');
+  assert.ok(stopped.has(result.request_id));assert.equal(p.map.size,0);
+  assert.equal(calls[2].method,'operations.cancelUnseen');assert.equal(calls[2].params.confirm_cancel_unseen,true);
+});

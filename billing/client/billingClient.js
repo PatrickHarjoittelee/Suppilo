@@ -645,7 +645,7 @@
       });
     }
     // Käyttäjä voi tarkistaa edellisen toiminnon tilan erikseen.
-    // Vain todistetusti COMMITTED-operaation kuittaus vapauttaa uuden pyynnön.
+    // Varmennetun COMMITTED-operaation tai atomisesti perutun aloittamattoman pyynnön kuittaus vapauttaa uuden.
     transport.reviewPending=async function(){
       var p=access();
       return p.locks.request(key,async function(){
@@ -654,6 +654,21 @@
         var status=await lookup(pending);
         if(status.ok&&status.data.state==='COMMITTED'){
           p.storage.removeItem(key);return {state:'COMMITTED',method:pending.method};
+        }
+        if(status.ok&&status.data.state==='FAILED_SAFE'){
+          p.storage.removeItem(key);return {state:'CANCELLED_UNSEEN',method:pending.method};
+        }
+        if(!status.ok&&status.error.code==='NOT_FOUND'){
+          // NOT_FOUND alone is not safe to clear: a late network request may
+          // reach the service next. Explicitly reserve a FAILED_SAFE tombstone
+          // on the server under its same lock before releasing the guard.
+          var cancel={api_version:1,method:'operations.cancelUnseen',request_id:uuid(),params:{request_id:pending.request_id,method:pending.method,confirm_cancel_unseen:true}};
+          var outcome=await raw(cancel);
+          if(!valid(cancel,outcome)||!outcome.ok||outcome.data?.request_id!==pending.request_id)return {state:'UNKNOWN_OUTCOME',method:pending.method};
+          if(outcome.data.state==='FAILED_SAFE'||outcome.data.state==='COMMITTED'){
+            p.storage.removeItem(key);return {state:outcome.data.state==='COMMITTED'?'COMMITTED':'CANCELLED_UNSEEN',method:pending.method};
+          }
+          return {state:outcome.data.state,method:pending.method};
         }
         return {state:status.ok?status.data.state:status.error.code,method:pending.method};
       });

@@ -118,3 +118,15 @@ yhtenevyyden. Ristiriidassa näkyy päivityspyyntö, ei toimenpidepainikkeita.
 RESOLVED-lasku näkyy tavalliseen tapaan. Simuloitu muistutus tarkistaa
 tuoreen service-eligibiliteetin ja saldon; muuttunut saldo vaatii uuden
 esikatselun. Ei kutsua dispatches.send.
+
+Katselmuksen korjaus: luonnoksen ensimmäisen palvelupäiväpäivityksen
+UNKNOWN_OUTCOME säilyttää alkuperäisen patch-only-pyynnön muistissa;
+saman toiminnon uusinta käyttää täsmälleen samaa sisältöä. Uudet
+muutokset tallennetaan erikseen varmistuksen jälkeen. Jos sivu on
+ladattu uudelleen eikä alkuperäistä syötettä enää ole, käyttäjän
+"Tarkista / vapauta tekemätön pyyntö" -valinta tarkistaa tilan ensin.
+NOT_FOUND ei yksinään vapauta lukkoa: `operations.cancelUnseen` tallentaa
+samalla serverilukolla FAILED_SAFE-merkinnän juuri tuolle UUID:lle.
+Myöhäinen alkuperäinen pyyntö ei voi enää kirjoittaa. Jos se ehti
+COMMITTED/RESERVED, sitä ei muuteta. Vain alkuperäiseen metodiin
+valtuutettu all_accounts TEST-käyttäjä voi tehdä tämän peruutuksen.

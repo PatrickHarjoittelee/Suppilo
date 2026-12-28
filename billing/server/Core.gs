@@ -63,6 +63,24 @@ const BillingCore_ = (() => {
     };
     const opAccess=op=>{if(op.actor_id!==actor)err('FORBIDDEN','Ei operaation oikeutta');const dispatch=get('Dispatches',op.entity_id);const inv=get('Invoices',dispatch?.invoice_id||op.entity_id);const contract=get('Contracts',op.entity_id);permit(op.method,/^(payments|exports)\./.test(op.method)?null:(inv?.account_id??contract?.account_id??null));};
     if(m==='operations.get'){const op=must('Operations',p.request_id);opAccess(op);return {request_id:op.request_id,state:op.state, result:op.state==='COMMITTED'?op.result_json:null};}
+    if(m==='operations.cancelUnseen'){
+      // An explicit cancellation is serialized with the original operation.
+      // If the original is already reserved/committed it is NEVER changed.
+      const target=string(p.request_id,36),method=string(p.method,80);
+      require(target!==id&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(target)&&p.confirm_cancel_unseen===true);
+      require(['products.save','invoices.createDraft','invoices.updateDraft','invoices.issue','invoices.creditDraft','invoices.abandonDraft','invoices.setDispute',
+        'pdf.archive','dispatches.send','contracts.save','subscriptions.generateDue','payments.import','payments.allocate','exports.create'].includes(method));
+      permit(method,null); // initial private TEST owner, not a bypass for scoped users
+      const prior=get('Operations',target);
+      if(prior){opAccess(prior);if(prior.method!==method)err('CONFLICT','Operaation metodi ei täsmää');return {request_id:target,state:prior.state};}
+      t.Operations.push({request_id:target,actor_id:actor,method,payload_hash:e.hash(canonical({cancelled:true,target})),state:'FAILED_SAFE',
+        entity_id:null,reserved_number:null,result_json:null,created_at:now,updated_at:now});
+      t.AuditLog.push({event_id:e.uuid(),occurred_at:now,actor_id:actor,request_id:id,entity_type:'operation',entity_id:target,action:'CANCEL_UNSEEN',
+        previous_version:null,next_version:null,reason_code:'USER_REVIEW',payload_hash:hash});
+      e.commit(t);
+      return {request_id:target,state:'FAILED_SAFE'};
+    }
+
     if(!roles[m])err('NOT_READY','Toiminto ei ole vielä käytössä');
     if(!grants.some(g=>roles[m].includes(g.role)))err('FORBIDDEN','Ei laskutusoikeutta');
     permit(m,accountOf(m,p));

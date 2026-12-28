@@ -7846,7 +7846,8 @@ async function reviewBillingPending(){
     const p=allProspects.find(x=>x.spara_id===currentId);
     if(p){if(status.method?.startsWith('invoices.')){resetBillingDraft(false);renderBillingDraft();}await renderBillingSummary(p);await renderBillingInvoices(p);}
     if(document.getElementById('reskontra-body'))await renderReskontra();
-  }else if(status.state==='NONE')showToast('Ei keskeneräistä tallennusta.','success');
+  }else if(status.state==='CANCELLED_UNSEEN'){billingDraftRecoveryPatch=null;showToast('Tekemätön pyyntö peruttu turvallisesti. Voit tallentaa uudelleen.','success');}
+  else if(status.state==='NONE')showToast('Ei keskeneräistä tallennusta.','success');
   else showToast('Tallennus ei ole vielä varmistunut. Älä tee korvaavaa laskua.','error');
 }
 let billingSummaryRequestSeq=0;
@@ -7890,7 +7891,7 @@ async function renderBillingSummary(p) {
       ${f('ARR',fmtEur(t.arr_net_cents/100)+'/v')}
       ${f('Seuraava laskutuspäivä',t.next_charge_on?fmtDateShort(t.next_charge_on):'–')}
     </div>
-    <div style="font-size:11px;color:var(--text2);margin-top:10px">⚠ TEST-laskutus. Ei oikeita laskuja tai lähetyksiä.</div><button class="btn btn-ghost btn-sm" onclick="reviewBillingPending()">Tarkista edellinen tallennus</button>`;
+    <div style="font-size:11px;color:var(--text2);margin-top:10px">⚠ TEST-laskutus. Ei oikeita laskuja tai lähetyksiä.</div><button class="btn btn-ghost btn-sm" onclick="reviewBillingPending()">Tarkista / vapauta tekemätön pyyntö</button>`;
 }
 
 // ── Myyntireskontra (#208 osa 1): avoimet/erääntyneet laskut yli kaikkien
@@ -8006,7 +8007,7 @@ async function renderReskontra() {
       <button class="btn btn-primary btn-sm" id="rk-export-btn" onclick="createReskontraExport()">Vie CSV</button>
     </div>
     <div id="rk-export-result" style="margin-top:10px"></div>
-    <div style="font-size:11px;color:var(--text2);margin-top:10px">⚠ TEST-laskutus. Ei oikeita laskuja tai lähetyksiä. Muistutukset ovat simuloituja, ei oikeita lähetyksiä. Vienti ei sisällä DRAFT-luonnoksia/ennusteita, vain vahvistettuja laskuja ja kirjattuja suorituksia jaksolta.</div><button class="btn btn-ghost btn-sm" onclick="reviewBillingPending()">Tarkista edellinen tallennus</button>`;
+    <div style="font-size:11px;color:var(--text2);margin-top:10px">⚠ TEST-laskutus. Ei oikeita laskuja tai lähetyksiä. Muistutukset ovat simuloituja, ei oikeita lähetyksiä. Vienti ei sisällä DRAFT-luonnoksia/ennusteita, vain vahvistettuja laskuja ja kirjattuja suorituksia jaksolta.</div><button class="btn btn-ghost btn-sm" onclick="reviewBillingPending()">Tarkista / vapauta tekemätön pyyntö</button>`;
   // Luonnokset jotka olivat jo auki re-renderin jälkeen (esim. toinen rivi
   // suljettiin) ladataan uudelleen, koska DOM nollautui innerHTML-vaihdossa.
   reskontraOpenDrafts.forEach(id=>loadReskontraReminderDraft(id));
@@ -8180,12 +8181,13 @@ let billingDraftInvoice=null;
 // "juuri aloitettu, ei vielä yhtään riviä" on validi välitila jossa
 // rivinrakennuslomakkeen pitää silti näkyä, ei tyhjä paneeli.
 let billingDraftActive=false;
+let billingDraftRecoveryPatch=null; // vain muistissa, ei asiakastietoja localStorageen
 let billingDraftDates={service_from:'',service_through:''};
 let billingDraftDirty=false, billingDraftBusy=false, billingDraftEpoch=0;
 function resetBillingDraft(active) {
   billingDraftRows=[]; billingDraftInvoice=null; billingDraftActive=active;
   billingDraftDates={service_from:'',service_through:''};
-  billingDraftDirty=false; billingDraftBusy=false; billingDraftEpoch++;
+  billingDraftRecoveryPatch=null; billingDraftDirty=false; billingDraftBusy=false; billingDraftEpoch++;
 }
 function billingDraftLocked() {
   return billingDraftInvoice?.invoice.kind==='CREDIT'||!!billingDraftInvoice?.rows.some(r=>r.subscription_id);
@@ -8288,8 +8290,9 @@ function removeBillingDraftRow(i) {
 async function saveBillingDraft() {
   if (!currentId||billingDraftBusy||!billingDraftActive) return;
   const btn=document.getElementById('bd-save-btn'); if (btn?.disabled) return;
-  if (!billingDraftRows.length) { showToast('Lisää vähintään yksi rivi','error'); return; }
-  if (!billingDraftDatesValid()) return;
+  if (!billingDraftRows.length&&!billingDraftRecoveryPatch) { showToast('Lisää vähintään yksi rivi','error'); return; }
+  if (!billingDraftRecoveryPatch&&!billingDraftDatesValid()) return;
+  if(billingDraftRecoveryPatch)readBillingDraftDates();
   const epoch=billingDraftEpoch,sid=currentId,locked=billingDraftLocked();
   const patch={service_from:billingDraftDates.service_from||null,service_through:billingDraftDates.service_through||null};
   const rows=billingDraftRows.map(r=>({...r}));
@@ -8298,7 +8301,16 @@ async function saveBillingDraft() {
   if (btn) { btn.disabled=true; btn.textContent='Tallennetaan…'; }
   try {
     let res;
-    if (!billingDraftInvoice) {
+    if(billingDraftRecoveryPatch){
+      const recovery=billingDraftRecoveryPatch;
+      res=await billingClient.call('invoices.updateDraft',recovery.params);
+      if(!billingDraftContext(epoch,sid))return;
+      if(res.ok){
+        billingDraftRecoveryPatch=null;billingDraftInvoice=res.data;
+        billingDraftDirty=JSON.stringify(rows)!==JSON.stringify(recovery.rows)||JSON.stringify(patch)!==JSON.stringify(recovery.params.patch);
+        if(billingDraftDirty){renderBillingDraft();billingDraftDateError('Edellinen tallennus varmistui. Tallenna uudet muutokset erikseen.');return;}
+      }else if(res.error.code!=='UNKNOWN_OUTCOME')billingDraftRecoveryPatch=null;
+    }else if (!billingDraftInvoice) {
       res=await billingClient.call('invoices.createDraft',{account_id:sid,currency:'EUR',rows});
       if (!billingDraftContext(epoch,sid)) return;
       if (!res.ok) { showToast(`Luonnoksen tallennus epäonnistui (${res.error.code}): ${res.error.message||''}`,'error'); return; }
@@ -8306,8 +8318,10 @@ async function saveBillingDraft() {
       // epäonnistuessa seuraava tallennus jatkaa samaa luonnosta.
       billingDraftInvoice=res.data;
       if (patch.service_from||patch.service_through) {
-        res=await billingClient.call('invoices.updateDraft',{invoice_id:billingDraftInvoice.invoice.invoice_id,expected_version:billingDraftInvoice.version,patch});
+        const params={invoice_id:billingDraftInvoice.invoice.invoice_id,expected_version:billingDraftInvoice.version,patch};
+        res=await billingClient.call('invoices.updateDraft',params);
         if (!billingDraftContext(epoch,sid)) return;
+        if(!res.ok&&res.error.code==='UNKNOWN_OUTCOME')billingDraftRecoveryPatch={params,rows};
       }
     } else {
       const params={invoice_id:billingDraftInvoice.invoice.invoice_id,expected_version:billingDraftInvoice.version};
