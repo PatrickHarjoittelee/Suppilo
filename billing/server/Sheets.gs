@@ -9,6 +9,7 @@ function billingRpc(request) {
       if(request.method==='pdf.archive')env.archive={find:id=>billingArchiveAdapter_().find(id),create:(id,html)=>billingArchiveAdapter_().create(id,html)};
       return BillingDelivery_.serve(request,env);
     }
+    if(BillingSubscriptions_.routes.includes(request?.method))return BillingSubscriptions_.serve(request,env);
     return BillingCore_.serve(request,env);
   }catch(e){return billingError_(e.billingCode||'INTERNAL',e.billingCode?e.message:'Laskutuspalvelun virhe',request);}
 }
@@ -149,4 +150,39 @@ function setupBillingTest_(){
     }
     Sheets.Spreadsheets.batchUpdate({requests},cfg.billing);
   });
+}
+
+// Disabled by default. Only the TEST owner may install the time-based trigger.
+function runBillingDueTest_(){
+  const cfg=billingConfig_(),actor=Session.getEffectiveUser().getEmail();
+  if(!actor||actor.toLowerCase()!==cfg.owner)billingFail_('FORBIDDEN','Vain testinomistaja');
+  const props=PropertiesService.getScriptProperties();
+  if(props.getProperty('BILLING_TEST_RECURRING_ENABLED')!=='true')billingFail_('CONFIG_MISMATCH','Testiajo ei ole käytössä');
+  const lock=LockService.getUserLock();if(!lock.tryLock(15000))billingFail_('LOCK_TIMEOUT','Testiajo on jo kesken',true);
+  try{
+  const env=billingEnvironment_(cfg,actor),day=env.today();
+  // Persist the job cursor and request ID so timeouts can be replayed safely.
+  const key='BILLING_TEST_DUE_JOB',raw=props.getProperty(key);
+  let job=raw?JSON.parse(raw):null;
+  if(job&&job.day!==day&&!job.complete)billingFail_('UNKNOWN_OUTCOME','Edellisen päivän ajon tila tarkistettava');
+  if(!job||job.day!==day){job={day,cursor:null,request_id:Utilities.getUuid(),complete:false};props.setProperty(key,JSON.stringify(job));}
+  if(job.complete)return {ok:true,complete:true};
+  const r=BillingSubscriptions_.serve({api_version:1,method:'subscriptions.generateDue',request_id:job.request_id,params:{as_of:day,batch_cursor:job.cursor,limit:25}},env);
+  if(r.ok){job={day,cursor:r.data.next_cursor,request_id:Utilities.getUuid(),complete:r.data.next_cursor===null};props.setProperty(key,JSON.stringify(job));}
+  return r;
+  }finally{lock.releaseLock();}
+}
+function installBillingTestDueTrigger_(){
+  const cfg=billingConfig_(),actor=Session.getActiveUser().getEmail();
+  if(!actor||actor.toLowerCase()!==cfg.owner)billingFail_('FORBIDDEN','Vain testinomistaja');
+  if(PropertiesService.getScriptProperties().getProperty('BILLING_TEST_RECURRING_ENABLED')!=='true')billingFail_('CONFIG_MISMATCH','Testiajo ei ole käytössä');
+  billingLock_(()=>{
+    if(!ScriptApp.getProjectTriggers().some(t=>t.getHandlerFunction()==='runBillingDueTest_'))
+      ScriptApp.newTrigger('runBillingDueTest_').timeBased().everyMinutes(15).create();
+  });
+}
+function removeBillingTestDueTrigger_(){
+  const cfg=billingConfig_(),actor=Session.getActiveUser().getEmail();
+  if(!actor||actor.toLowerCase()!==cfg.owner)billingFail_('FORBIDDEN','Vain testinomistaja');
+  billingLock_(()=>{for(const t of ScriptApp.getProjectTriggers())if(t.getHandlerFunction()==='runBillingDueTest_')ScriptApp.deleteTrigger(t);});
 }
