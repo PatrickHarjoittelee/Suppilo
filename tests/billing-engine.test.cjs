@@ -1,0 +1,103 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),crypto=require('node:crypto');
+const root=path.join(__dirname,'..');
+const files=['Schema.gs','Core.gs','Sheets.gs'].map(n=>fs.readFileSync(path.join(root,'billing/server',n),'utf8')).join('\n');
+const ctx=vm.createContext({});
+const api=vm.runInContext(files+'\n;({schema:BILLING_SCHEMA_,core:BillingCore_,validate:billingValidateTables_,cell:billingCell_,crm:billingCrmRead_,config:billingConfig_})',ctx);
+const clone=x=>JSON.parse(JSON.stringify(x));
+const account={spara_id:'ID99990001',yritys_nimi:'Synteettinen Asiakas Oy',y_tunnus:'TEST-ONLY',osoite:'Testikatu 1',postinumero:'00000',kaupunki:'Testikaupunki'};
+const seller={name:'Synteettinen Myyjä Oy',tax_id:'TEST-ONLY',address:'Testikatu 2',postal_code:'00000',city:'Testikaupunki',country:'FI'};
+const settings={environment:'TEST',delivery_enabled:false,next_invoice_number:900001,invoice_prefix:'TEST-',payment_term_days:14,allowed_tax_rates:{FI_STANDARD:2550,FI_TEST_REDUCED:1350},seller};
+const line={description:'Testituote',unit:'kpl',quantity_milli:1000,unit_net_cents:7968,discount_bps:0,vat_bps:2550,tax_code:'FI_STANDARD'};
+function setup(){
+ let seq=0, commits=0, failAt=Infinity, failAfter=false, locked=false;
+ let t=Object.fromEntries(Object.keys(api.schema.tables).map(n=>[n,[]]));
+ t.Settings=Object.entries(settings).map(([key,value_json])=>({key,value_json:clone(value_json),version:1}));
+ t.BillingAccess=['viewer','editor','approver','accountant'].map(role=>({access_id:role,identity:'test@example.invalid',role,scope_json:{all_accounts:true},status:'ACTIVE',version:1}));
+ const a=clone(account);
+ const e={actor:'test@example.invalid',uuid:()=>String(++seq),hash:s=>crypto.createHash('sha256').update(s).digest('hex'),now:()=> '2027-01-01T10:00:00Z',today:()=> '2027-01-01',
+   lock:f=>{if(locked)throw Object.assign(Error('lukko'),{billingCode:'LOCK_TIMEOUT',retryable:true});locked=true;try{return f();}finally{locked=false;}},
+   load:()=>clone(t),commit:next=>{
+    api.validate(next);++commits;if(commits===failAt&&!failAfter)throw Object.assign(Error('katkos'),{billingCode:'UNKNOWN_OUTCOME'});
+    t=Object.fromEntries(Object.entries(api.schema.tables).map(([n,def])=>[n,next[n].map(r=>Object.fromEntries(def.columns.map(k=>[k,clone(r[k]??null)])))]));
+    if(commits===failAt&&failAfter)throw Object.assign(Error('katkos'),{billingCode:'UNKNOWN_OUTCOME'});
+   },crm:{getCrmAccount:id=>id===a.spara_id?a:null,getCrmContact:()=>null,getCrmDeal:()=>null}};
+ const rpc=(method,params,request_id=crypto.randomUUID())=>clone(api.core.serve({api_version:1,method,params,request_id},e));
+ const ok=(...args)=>{const r=rpc(...args);assert.equal(r.ok,true,JSON.stringify(r));return r.data;};
+ const draft=(rows=[line])=>{let d=ok('invoices.createDraft',{account_id:a.spara_id,currency:'EUR',rows});return ok('invoices.updateDraft',{invoice_id:d.invoice.invoice_id,expected_version:d.version,patch:{service_from:'2027-01-01'}});};
+ const issue=(d,req)=>ok('invoices.issue',{invoice_id:d.invoice.invoice_id,expected_version:d.version},req);
+ return {e,a,rpc,ok,draft,issue,get tables(){return t;},fail:(delta,after=false)=>{failAt=commits+delta;failAfter=after;},hold:()=>{locked=true;}};
+}
+test('generated schema exactly matches shared v1 contract',()=>assert.deepEqual(clone(api.schema),JSON.parse(fs.readFileSync(path.join(root,'docs/billing/schema-v1.json'),'utf8'))));
+test('rounding, multiple tax rates, Finnish reference',()=>{
+ assert.deepEqual(clone(api.core.money(line)),{net_cents:7968,vat_cents:2032,gross_cents:10000});
+ assert.deepEqual(clone(api.core.money({...line,quantity_milli:1500,unit_net_cents:1,discount_bps:2500})),{net_cents:2,vat_cents:1,gross_cents:3});
+ assert.equal(api.core.reference('900001'),'9000014');
+ const s=setup();const d=s.draft([line,{...line,unit_net_cents:10000,vat_bps:1350,tax_code:'FI_TEST_REDUCED'}]);
+ const i=s.issue(d);assert.equal(i.invoice.gross_cents,21350);assert.equal(i.invoice.tax_breakdown_json.length,2);
+});
+test('draft update validates fields and version, unsupported tax rejected',()=>{
+ const s=setup();const d=s.draft();
+ assert.equal(s.rpc('invoices.updateDraft',{invoice_id:d.invoice.invoice_id,expected_version:1,patch:{}}).error.code,'CONFLICT');
+ assert.equal(s.rpc('invoices.updateDraft',{invoice_id:d.invoice.invoice_id,expected_version:d.version,patch:{invoice_number:'bad'}}).error.code,'VALIDATION');
+ assert.equal(s.rpc('invoices.createDraft',{account_id:account.spara_id,currency:'EUR',rows:[{...line,vat_bps:0}]}).error.code,'UNSUPPORTED_TAX');
+});
+test('number, immutable buyer snapshot, and exact replay',()=>{
+ const s=setup();const d=s.draft(),id=crypto.randomUUID();const i=s.issue(d,id);assert.equal(i.invoice.invoice_number,'TEST-900001');assert.equal(i.invoice.reference,'9000014');assert.match(i.invoice.immutable_hash,/^[0-9a-f]{64}$/);
+ s.a.osoite='Uusi osoite';assert.equal(s.ok('invoices.get',{invoice_id:d.invoice.invoice_id}).invoice.buyer_snapshot_json.address,'Testikatu 1');
+ assert.deepEqual(s.issue(d,id),i);
+ assert.equal(s.rpc('invoices.issue',{invoice_id:d.invoice.invoice_id,expected_version:d.version}).error.code,'CONFLICT');
+ assert.equal(s.rpc('invoices.updateDraft',{invoice_id:d.invoice.invoice_id,expected_version:i.version,patch:{}}).error.code,'CONFLICT');
+ assert.equal(s.issue(s.draft()).invoice.invoice_number,'TEST-900002');
+});
+test('same request id changed payload rejected; replay scope checked',()=>{
+ const s=setup(),id=crypto.randomUUID(),d=s.draft();s.issue(d,id);
+ assert.equal(s.rpc('invoices.issue',{invoice_id:d.invoice.invoice_id,expected_version:999},id).error.code,'CONFLICT');
+ s.tables.BillingAccess.forEach(a=>a.scope_json={account_ids:['OTHER']});
+ assert.equal(s.rpc('operations.get',{request_id:id}).error.code,'FORBIDDEN');
+});
+test('interruption after reservation resumes same number; concurrent request cannot issue twice',()=>{
+ const s=setup(),d=s.draft(),id=crypto.randomUUID(),p={invoice_id:d.invoice.invoice_id,expected_version:d.version};
+ s.fail(2);
+ assert.equal(s.rpc('invoices.issue',p,id).error.code,'UNKNOWN_OUTCOME');
+ assert.equal(s.tables.Invoices[0].state,'ISSUING');
+ assert.equal(s.ok('operations.get',{request_id:id}).state,'RESERVED');
+ assert.equal(s.rpc('invoices.issue',p).error.code,'CONFLICT');
+ assert.equal(s.issue(d,id).invoice.invoice_number,'TEST-900001');
+ assert.equal(s.tables.Invoices.length,1);assert.equal(s.tables.Settings.find(x=>x.key==='next_invoice_number').value_json,900002);
+});
+for(const phase of [1,2])test('lost response after atomic phase '+phase+' replays safely',()=>{
+ const s=setup(),d=s.draft(),id=crypto.randomUUID(),p={invoice_id:d.invoice.invoice_id,expected_version:d.version};s.fail(phase,true);
+ assert.equal(s.rpc('invoices.issue',p,id).error.code,'UNKNOWN_OUTCOME');
+ assert.equal(s.issue(d,id).invoice.invoice_number,'TEST-900001');
+ assert.equal(s.tables.Invoices.length,1);assert.equal(s.tables.AuditLog.filter(x=>x.action==='ISSUE').length,1);
+});
+test('authorization and write lock deny unauthorized or parallel requests',()=>{
+ const s=setup(),d=s.draft();s.e.actor='';assert.equal(s.rpc('invoices.issue',{invoice_id:d.invoice.invoice_id,expected_version:d.version}).error.code,'AUTH_REQUIRED');
+ s.e.actor='viewer@example.invalid';s.tables.BillingAccess.push({access_id:'viewer2',identity:s.e.actor,role:'viewer',scope_json:{all_accounts:true},status:'ACTIVE',version:1});
+ assert.equal(s.rpc('invoices.issue',{invoice_id:d.invoice.invoice_id,expected_version:d.version}).error.code,'FORBIDDEN');
+ s.e.actor='test@example.invalid';s.hold();assert.equal(s.rpc('invoices.issue',{invoice_id:d.invoice.invoice_id,expected_version:d.version}).error.code,'LOCK_TIMEOUT');
+});
+test('credit links, negative sum, cumulative limits including simultaneous drafts',()=>{
+ const s=setup(),i=s.issue(s.draft());const p={original_invoice_id:i.invoice.invoice_id,rows:[{original_row_id:i.rows[0].row_id,quantity_milli:1000,unit_net_cents:797}],reason:'Osahyvitys'};
+ const c=s.ok('invoices.creditDraft',p);assert.equal(c.invoice.gross_cents,-1000);s.issue(c);
+ assert.equal(s.ok('invoices.get',{invoice_id:i.invoice.invoice_id}).balance,9000);
+ const p2={...p,rows:[{...p.rows[0],unit_net_cents:5000}]};const c2=s.ok('invoices.creditDraft',p2),c3=s.ok('invoices.creditDraft',p2);s.issue(c2);
+ assert.equal(s.rpc('invoices.issue',{invoice_id:c3.invoice.invoice_id,expected_version:c3.version}).error.code,'VALIDATION');
+ assert.equal(s.tables.CreditNotes.filter(x=>Object.keys(x).some(k=>k.endsWith('_cents'))).length,0);
+});
+test('invalid seller/recipient/service dates block issuance; issued snapshots survive deleted CRM',()=>{
+ const s=setup();let d=s.ok('invoices.createDraft',{account_id:account.spara_id,currency:'EUR',rows:[line]});
+ assert.equal(s.rpc('invoices.issue',{invoice_id:d.invoice.invoice_id,expected_version:d.version}).error.code,'VALIDATION');
+ d=s.draft();s.issue(d);s.e.crm.getCrmAccount=()=>null;assert.equal(s.ok('invoices.get',{invoice_id:d.invoice.invoice_id}).invoice.state,'ISSUED');
+});
+test('raw sheet text is never interpreted as formula; validation catches duplicate keys',()=>{
+ assert.deepEqual(clone(api.cell('description','=IMPORTXML("bad","bad")')),{userEnteredValue:{stringValue:'=IMPORTXML("bad","bad")'}});
+ const s=setup();s.tables.Settings.push(clone(s.tables.Settings[0]));assert.throws(()=>api.validate(s.tables),/Taulujen avain/);
+});
+test('production or overlapping test config refused before reading workbook',()=>{
+ ctx.PropertiesService={getScriptProperties:()=>({getProperties:()=>({BILLING_ENVIRONMENT:'TEST',BILLING_DELIVERY_ENABLED:'false',BILLING_TEST_SHEET_ID:'same',BILLING_TEST_CRM_ID:'same',CRM_PRODUCTION_SHEET_ID:'prod',BILLING_TEST_OWNER:'test@example.invalid'})})};
+ ctx.Sheets={Spreadsheets:{get:()=>{throw Error('must not read')}}};
+ assert.throws(()=>api.config(),/Testin työkirjat/);
+});

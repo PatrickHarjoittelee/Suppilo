@@ -1,0 +1,27 @@
+name: Billing engine regression tests
+on:
+  push:
+    paths:
+      - 'billing/**'
+      - 'tests/billing-*.test.cjs'
+      - 'docs/billing/**'
+      - '.github/workflows/billing-engine.yml'
+  pull_request:
+    paths:
+      - 'billing/**'
+      - 'tests/billing-*.test.cjs'
+      - 'docs/billing/**'
+      - '.github/workflows/billing-engine.yml'
+permissions:
+  contents: read
+jobs:
+  billing-engine:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test tests/billing-*.test.cjs
