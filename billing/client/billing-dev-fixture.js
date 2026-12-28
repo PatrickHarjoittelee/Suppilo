@@ -32,11 +32,28 @@
     "Payments":[{"payment_id":"PM-TEST","source":"SYNTHETIC","external_account_key":"TEST-ACCOUNT","external_transaction_id":"BANK-TEST-001","currency":"EUR","amount_cents":4000,"booking_date":"2027-01-03","reference":"9000014","status":"POSTED","version":1}],
     "PaymentAllocations":[{"allocation_id":"PA-TEST","payment_id":"PM-TEST","invoice_id":"I-TEST","amount_cents":4000}],
     "Dispatches":[],
-    "Settings":[{"key":"delivery_enabled","value_json":false,"version":1}],
+    "Settings":[
+      {"key":"delivery_enabled","value_json":false,"version":1},
+      {"key":"payment_term_days","value_json":14,"version":1},
+      {"key":"seller","value_json":{"name":"Testimyyjä","tax_id":"TEST-ONLY","country":"FI"},"version":1},
+      {"key":"invoice_prefix","value_json":"TEST-","version":1},
+      {"key":"next_invoice_number","value_json":900100,"version":1}
+    ],
     "BillingAccess":[],
     "Operations":[],
     "AuditLog":[],
     "ExportBatches":[]
   };
-  billingClient.useMockFixture(BILLING_DEV_FIXTURE_TABLES);
+  // Sama "crm"-kenttä kuin fixturen scenarios-v1.json:ssa — käytetään
+  // vain laskuluonnoksen ostaja-snapshotin täyttöön (ks. billingClient.js:n
+  // buyerSnapshotFrom), ei kirjoiteta mihinkään oikeaan CRM-dataan.
+  var BILLING_DEV_FIXTURE_CRM = {
+    "accounts": [
+      {"spara_id":"ID99990001","yritys_nimi":"Synteettinen Asiakas Oy","juridinen_yhtio":"Synteettinen Asiakas Oy","y_tunnus":"TEST-ONLY","osoite":"Testikatu 1","postinumero":"00000","kaupunki":"Testikaupunki"},
+      {"spara_id":"ID99990002","yritys_nimi":"Testitoimipaikka","parent_tili_id":"ID99990001"}
+    ],
+    "contacts": [{"id":"YH-TEST-1","tili_id":"ID99990001","nimi":"Testiyhteyshenkilö","sahkoposti":"test@example.invalid"}],
+    "deals": [{"tili_id":"ID99990001","id":"TK-TEST-1","tyyppi":"kauppa","arvo":100,"arr":1200}]
+  };
+  billingClient.useMockFixture(BILLING_DEV_FIXTURE_TABLES, BILLING_DEV_FIXTURE_CRM);
 })();
