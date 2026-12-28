@@ -26,10 +26,12 @@ const BillingCore_ = (() => {
   };
   const roles={
     'products.list':['viewer','editor'],'products.save':['editor'],
+    'account.summary':['viewer','editor','approver','accountant'],'reskontra.summary':['viewer','editor','approver','accountant'],
+    'payments.import':['accountant'],'payments.allocate':['accountant'],'exports.create':['accountant'],'exports.get':['accountant'],
     'invoices.list':['viewer','editor','approver','accountant'],'invoices.get':['viewer','editor','approver','accountant'],
     'invoices.preview':['viewer','editor','approver'],'invoices.createDraft':['editor'],'invoices.updateDraft':['editor'],
     'invoices.issue':['approver'],'invoices.creditDraft':['approver'],'invoices.abandonDraft':['editor','approver'],
-    'invoices.setDispute':['approver'], 'pdf.archive':['approver'], 'dispatches.send':['approver'], 'dispatches.get':['viewer','approver'], 'contracts.list':['viewer','editor','approver'], 'contracts.save':['editor'], 'subscriptions.generateDue':['approver']
+    'invoices.setDispute':['approver'],'invoices.reminderCheck':['approver'], 'pdf.archive':['approver'], 'dispatches.send':['approver'], 'dispatches.get':['viewer','approver'], 'contracts.list':['viewer','editor','approver'], 'contracts.save':['editor'], 'subscriptions.generateDue':['approver']
   };
   function serve(request,env) {
     const rid=request?.request_id??null;
@@ -53,12 +55,13 @@ const BillingCore_ = (() => {
     const permit=(method,account)=>{const allowed=roles[method];if(!allowed)err('NOT_READY','Toiminto ei ole vielä käytössä');
       if(!grants.some(g=>allowed.includes(g.role)&&(account==null?g.scope_json?.all_accounts===true:g.scope_json?.all_accounts===true||g.scope_json?.account_ids?.includes(account))))err('FORBIDDEN','Ei laskutusoikeutta');};
     const accountOf=(method,params)=>{
-      if(method==='invoices.createDraft'||method==='invoices.list')return string(params.account_id);
+      if(method==='invoices.createDraft'||method==='account.summary')return string(params.account_id);
+      if(method==='invoices.list')return params.account_id==null?null:string(params.account_id);
       if(method==='invoices.creditDraft')return must('Invoices',params.original_invoice_id).account_id;
       if(method.startsWith('invoices.'))return must('Invoices',params.invoice_id).account_id;
       return null;
     };
-    const opAccess=op=>{if(op.actor_id!==actor)err('FORBIDDEN','Ei operaation oikeutta');const dispatch=get('Dispatches',op.entity_id);const inv=get('Invoices',dispatch?.invoice_id||op.entity_id);const contract=get('Contracts',op.entity_id);permit(op.method,inv?.account_id??contract?.account_id??null);};
+    const opAccess=op=>{if(op.actor_id!==actor)err('FORBIDDEN','Ei operaation oikeutta');const dispatch=get('Dispatches',op.entity_id);const inv=get('Invoices',dispatch?.invoice_id||op.entity_id);const contract=get('Contracts',op.entity_id);permit(op.method,/^(payments|exports)\./.test(op.method)?null:(inv?.account_id??contract?.account_id??null));};
     if(m==='operations.get'){const op=must('Operations',p.request_id);opAccess(op);return {request_id:op.request_id,state:op.state, result:op.state==='COMMITTED'?op.result_json:null};}
     if(!roles[m])err('NOT_READY','Toiminto ei ole vielä käytössä');
     if(!grants.some(g=>roles[m].includes(g.role)))err('FORBIDDEN','Ei laskutusoikeutta');
@@ -128,7 +131,159 @@ const BillingCore_ = (() => {
       tax(product);if(t.Products.some(y=>y.sku===product.sku&&y.product_id!==product.product_id))err('DUPLICATE','Tuotekoodi on jo käytössä');
       save('Products',product);save('AuditLog',{event_id:e.uuid(),occurred_at:now,actor_id:actor,request_id:id,entity_type:'product',entity_id:product.product_id,action:'SAVE',previous_version:prior?.version??null,next_version:product.version,reason_code:null,payload_hash:hash});return commit(product.product_id,{product});
     }
-    if(m==='invoices.list')return page(t.Invoices.filter(i=>i.account_id===p.account_id&&(!p.state||i.state===p.state)));
+    // Authoritative TEST receivables; no browser-side storage or outbound I/O.
+    const outstanding=i=>{
+      if(i.kind!=='INVOICE'||i.state!=='ISSUED')return null;
+      const credits=t.CreditNotes.filter(c=>c.original_invoice_id===i.invoice_id)
+        .map(c=>must('Invoices',c.credit_invoice_id)).filter(c=>c.state==='ISSUED');
+      return safe(safe(i.gross_cents+sum(credits,'gross_cents'))-sum(t.PaymentAllocations.filter(a=>a.invoice_id===i.invoice_id),'amount_cents'));
+    };
+    const remaining=pm=>safe(pm.amount_cents-sum(t.PaymentAllocations.filter(a=>a.payment_id===pm.payment_id),'amount_cents'));
+    const accountantAll=grants.some(g=>g.role==='accountant'&&g.scope_json?.all_accounts===true);
+    function summary(invoices,contracts,as){
+      const issued=invoices.filter(i=>i.state==='ISSUED');
+      const originals=issued.filter(i=>i.kind==='INVOICE');
+      let open=0,overdue=0,disputed=0,credit=0,count=0;
+      const forecast={overdue:0,d30:0,d60:0,d90plus:0};
+      for(const inv of originals){
+        const b=outstanding(inv);
+        if(b<0){credit=safe(credit-b);continue;}
+        if(!b)continue;
+        count++;
+        if(inv.dispute_state==='DISPUTED'){disputed=safe(disputed+b);continue;}
+        open=safe(open+b);
+        if(!inv.due_date)continue;
+        if(inv.due_date<as){overdue=safe(overdue+b);forecast.overdue=safe(forecast.overdue+b);}
+        else{
+          const days=(Date.parse(inv.due_date)-Date.parse(as))/86400000;
+          const key=days<=30?'d30':days<=60?'d60':'d90plus';
+          forecast[key]=safe(forecast[key]+b);
+        }
+      }
+      const active=(x)=>x.status==='ACTIVE'&&x.start_on<=as&&(!x.end_on||x.end_on>=as);
+      const subs=t.Subscriptions.filter(s=>active(s)&&(!s.resumed_on||s.resumed_on<=as)&&contracts.some(c=>c.contract_id===s.contract_id&&active(c)));
+      let mrr=0,arr=0;
+      for(const s of subs){const net=money(s).net_cents;mrr=safe(mrr+(s.cadence==='ANNUAL'?rounded(BigInt(net),12n):net));arr=safe(arr+(s.cadence==='ANNUAL'?net:safe(net*12)));}
+      return {as_of:as,invoiced_net_cents:sum(issued,'net_cents'),invoiced_gross_cents:sum(issued,'gross_cents'),
+        open_cents:open,overdue_cents:overdue,disputed_cents:disputed,credit_balance_cents:credit,
+        year_net_cents:sum(issued.filter(i=>i.issue_date?.slice(0,4)===as.slice(0,4)),'net_cents'),
+        mrr_net_cents:mrr,arr_net_cents:arr,next_charge_on:subs.map(s=>s.next_charge_on).filter(Boolean).sort()[0]||null,
+        forecast_cents:forecast,open_invoice_count:count};
+    }
+    function receiptAudit(type,entity,action,prior,next,reason=null){
+      save('AuditLog',{event_id:e.uuid(),occurred_at:now,actor_id:actor,request_id:id,entity_type:type,entity_id:entity,action,previous_version:prior,next_version:next,reason_code:reason,payload_hash:hash});
+    }
+    // Allocations change only mutable invoice metadata, not issued rows, numbers or hash.
+    function allocate(pm,inv,amount,reverses=null){
+      const allocation={allocation_id:e.uuid(),payment_id:pm.payment_id,invoice_id:inv.invoice_id,amount_cents:amount,
+        reverses_allocation_id:reverses,created_at:now,created_by:actor};
+      save('PaymentAllocations',allocation);
+      const prior=inv.version;inv.version=safe(prior+1);inv.updated_at=now;save('Invoices',inv);
+      receiptAudit('allocation',allocation.allocation_id,reverses?'REVERSE':'ALLOCATE',null,null);
+      receiptAudit('invoice',inv.invoice_id,reverses?'PAYMENT_REVERSED':'PAYMENT_ALLOCATED',prior,inv.version);
+      return allocation;
+    }
+    if(m==='account.summary'){
+      account(p.account_id);
+      const inv=t.Invoices.filter(i=>i.account_id===p.account_id),contracts=t.Contracts.filter(c=>c.account_id===p.account_id);
+      return {account_ref:p.account_id,totals:summary(inv,contracts,date(p.as_of??day))};
+    }
+    if(m==='reskontra.summary'){
+      const totals=summary(t.Invoices,t.Contracts,date(p.as_of??day));
+      return {...totals,unallocated_payments:accountantAll?t.Payments.filter(pm=>pm.status==='POSTED'&&pm.amount_cents>0&&remaining(pm)>0)
+        .map(pm=>({payment_id:pm.payment_id,booking_date:pm.booking_date,reference:pm.reference,amount_cents:pm.amount_cents,remaining_cents:remaining(pm)})):[]};
+    }
+    if(m==='invoices.list'){
+      const selected=t.Invoices.filter(i=>(p.account_id==null||i.account_id===p.account_id)&&(!p.state||i.state===p.state));
+      return page(selected.map(i=>({...i,account_name:i.buyer_snapshot_json?.name||i.account_id,balance_cents:outstanding(i)})));
+    }
+    if(m==='payments.import'){
+      const source=string(p.source,80);string(p.batch_id,150);
+      require(['SYNTHETIC','MANUAL_TEST','BANK_TEST'].includes(source),'Vain synteettinen testiaineisto sallittu');
+      require(Array.isArray(p.transactions)&&p.transactions.length>0&&p.transactions.length<=50,'Tuontierä 1–50 tapahtumaa');
+      const accepted=[],duplicates=[],unmatched=[];
+      for(const tx of p.transactions){
+        require(tx&&typeof tx==='object'&&!Array.isArray(tx));
+        const values={source,external_account_key:string(tx.external_account_key,150),external_transaction_id:string(tx.external_transaction_id,150),
+          currency:tx.currency??'EUR',amount_cents:integer(tx.amount_cents,-1000000000,1000000000),booking_date:date(tx.booking_date),
+          value_date:date(tx.value_date??tx.booking_date),reference:tx.reference==null||tx.reference===''?null:string(tx.reference,80).replace(/\s/g,''),
+          reverses_payment_id:tx.reverses_payment_id==null?null:string(tx.reverses_payment_id,150)};
+        require(values.currency==='EUR'&&values.amount_cents!==0,'Vain ei-nollainen euromäärä');
+        const prior=t.Payments.find(pm=>pm.source===source&&pm.external_account_key===values.external_account_key&&pm.external_transaction_id===values.external_transaction_id);
+        if(prior){
+          if(Object.keys(values).some(k=>(prior[k]??null)!==values[k]))err('CONFLICT','Sama pankkitapahtumatunnus, eri sisältö');
+          duplicates.push(prior.payment_id);continue;
+        }
+        const pm={payment_id:e.uuid(),...values,status:'POSTED',version:1,created_at:now};
+        if(pm.amount_cents<0){
+          const original=must('Payments',pm.reverses_payment_id);
+          require(original.source===source&&original.external_account_key===pm.external_account_key&&original.currency===pm.currency&&
+            original.status==='POSTED'&&original.amount_cents>0&&pm.amount_cents===-original.amount_cents&&pm.booking_date>=original.booking_date,
+            'Oikaisu edellyttää alkuperäistä vastaavaa positiivista maksua');
+          require(!t.Payments.some(x=>x.reverses_payment_id===original.payment_id),'Maksu on jo oikaistu');
+          save('Payments',pm);
+          const allocations=t.PaymentAllocations.filter(a=>a.payment_id===original.payment_id);
+          for(const a of allocations)allocate(pm,must('Invoices',a.invoice_id),-a.amount_cents,a.allocation_id);
+          const priorVersion=original.version;original.status='REVERSED';original.version=safe(priorVersion+1);save('Payments',original);
+          receiptAudit('payment',original.payment_id,'REVERSED',priorVersion,original.version);
+          receiptAudit('payment',pm.payment_id,'REVERSAL',null,1);
+        }else{
+          require(!pm.reverses_payment_id,'Positiivinen maksu ei ole oikaisu');save('Payments',pm);
+          receiptAudit('payment',pm.payment_id,'IMPORT',null,1);
+          const matches=t.Invoices.filter(i=>i.state==='ISSUED'&&i.kind==='INVOICE'&&pm.reference&&i.reference===pm.reference);
+          if(matches.length===1&&outstanding(matches[0])>0)allocate(pm,matches[0],Math.min(pm.amount_cents,outstanding(matches[0])));
+          if(remaining(pm)>0)unmatched.push(pm.payment_id);
+        }
+        accepted.push(pm.payment_id);
+      }
+      return commit(null,{accepted,duplicates,unmatched});
+    }
+    if(m==='payments.allocate'){
+      const pm=must('Payments',p.payment_id),inv=must('Invoices',p.invoice_id),amount=integer(p.amount_cents,1,1000000000);
+      if(inv.version!==p.expected_version)err('CONFLICT','Laskun versio muuttunut');
+      require(pm.status==='POSTED'&&pm.amount_cents>0,'Maksu ei ole kohdistettavissa');
+      require(outstanding(inv)>0&&amount<=outstanding(inv)&&amount<=remaining(pm),'Kohdistus ylittää avoimen saldon tai maksun jäännöksen');
+      const allocation=allocate(pm,inv,amount);
+      return commit(inv.invoice_id,{allocation,balance:outstanding(inv),invoice_version:inv.version});
+    }
+    if(m==='exports.create'||m==='exports.get'){
+      if(m==='exports.get')return copy(must('ExportBatches',p.export_id).manifest_json);
+      const from=date(p.period_start),to=date(p.period_end_exclusive);
+      require(from<to&&(!p.format||p.format==='csv'),'Virheellinen vientijakso tai muoto');
+      const invoices=t.Invoices.filter(i=>i.state==='ISSUED'&&i.issue_date>=from&&i.issue_date<to).sort((a,b)=>a.invoice_id.localeCompare(b.invoice_id));
+      // Include both original and separate signed reversal; do not erase history.
+      const payments=t.Payments.filter(pm=>['POSTED','REVERSED'].includes(pm.status)&&pm.booking_date>=from&&pm.booking_date<to).sort((a,b)=>a.payment_id.localeCompare(b.payment_id));
+      const allocations=t.PaymentAllocations.filter(a=>payments.some(pm=>pm.payment_id===a.payment_id)).sort((a,b)=>a.allocation_id.localeCompare(b.allocation_id));
+      const records=[['Tositenumero','Pvm','Tyyppi','Tili','Viite','Netto','ALV','Brutto','Valuutta','TapahtumaID']];
+      const euro=n=>(n/100).toFixed(2);
+      for(const i of invoices)records.push([i.invoice_number,i.issue_date,i.kind==='CREDIT'?'HYVITYS':'LASKU',i.account_id,i.reference,euro(i.net_cents),euro(i.vat_cents),euro(i.gross_cents),i.currency,i.invoice_id]);
+      for(const pm of payments){
+        const accounts=[...new Set(allocations.filter(a=>a.payment_id===pm.payment_id).map(a=>must('Invoices',a.invoice_id).account_id))];
+        records.push([pm.payment_id,pm.booking_date,pm.amount_cents<0?'MAKSUOIKAISU':'MAKSU',accounts.length===1?accounts[0]:'',pm.reference,'','',euro(pm.amount_cents),pm.currency,pm.payment_id]);
+      }
+      // Text fields can be opened in spreadsheets. Neutralize formula prefixes;
+      // negative money values are generated by the service, never arbitrary text.
+      const cell=(value,index)=>{
+        let s=String(value??'');
+        if(![5,6,7].includes(index)&&/^[\s\u0000-\u0020]*[=+\-@]/.test(s))s="'"+s;
+        return /[;"\r\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s;
+      };
+      const csv=records.map(r=>r.map(cell).join(';')).join('\n');
+      const manifest={schema_version:1,period_start:from,period_end_exclusive:to,row_count:records.length-1,csv_text:csv,
+        invoice_ids:invoices.map(i=>i.invoice_id),payment_ids:payments.map(pm=>pm.payment_id),
+        invoice_tax:invoices.map(i=>({invoice_id:i.invoice_id,net_cents:i.net_cents,vat_cents:i.vat_cents,gross_cents:i.gross_cents,tax_breakdown:copy(i.tax_breakdown_json||[])})),
+        allocations:allocations.map(a=>({allocation_id:a.allocation_id,payment_id:a.payment_id,invoice_id:a.invoice_id,amount_cents:a.amount_cents,reverses_allocation_id:a.reverses_allocation_id??null})),
+        credit_links:t.CreditNotes.filter(c=>invoices.some(i=>i.invoice_id===c.credit_invoice_id)).map(c=>({credit_invoice_id:c.credit_invoice_id,original_invoice_id:c.original_invoice_id})),
+        invoice_gross_cents:sum(invoices,'gross_cents'),payment_cents:sum(payments,'amount_cents'),allocated_cents:sum(allocations,'amount_cents'),
+        format:'GENERIC_UTF8_TEST',warning:'Ei Fivaldi-tuontivalmis. Uusi snapshot ei ole lisäkirjaus.'};
+      const fingerprint=e.hash(canonical(manifest)),existing=t.ExportBatches.find(x=>x.manifest_json?.fingerprint===fingerprint);
+      if(existing)return commit(existing.export_id,copy(existing.manifest_json));
+      const exportId=e.uuid();Object.assign(manifest,{export_id:exportId,created_at:now,status:'READY',fingerprint,file_hash:e.hash(csv)});
+      require(JSON.stringify(manifest).length<=40000,'Vientierä liian suuri; rajaa ajanjakso');
+      save('ExportBatches',{export_id:exportId,period_start:from,period_end_exclusive:to,schema_version:1,created_at:now,status:'READY',file_id:null,file_hash:manifest.file_hash,manifest_json:manifest,ack_at:null});
+      receiptAudit('export',exportId,'CREATE',null,null);
+      return commit(exportId,copy(manifest));
+    }
     if(m==='invoices.createDraft'){
       require(p.currency==='EUR');const i=initial(account(p.account_id));
       for(const k of ['source_account_id','deal_account_id','deal_id','recipient_contact_id'])i[k]=p[k]==null?null:string(p[k]);
@@ -155,7 +310,12 @@ const BillingCore_ = (() => {
     const validate=()=>{links(i);party(i.seller_snapshot_json);party(i.buyer_snapshot_json);date(i.service_from);date(i.service_through??i.service_from);require(!i.service_through||i.service_through>=i.service_from);date(i.due_date);require(i.due_date>=day||i.kind==='CREDIT','Eräpäivä on menneisyydessä');require(rowsFor(i).length>0);for(const r of rowsFor(i)){if(r.subscription_id){const sub=must('Subscriptions',r.subscription_id),contract=must('Contracts',sub.contract_id);require(contract.account_id===i.account_id&&BillingSubscriptions_.validPeriod(sub,contract,r.period_start,r.period_end_exclusive),'Laskutuskausi tai sopimus ei ole voimassa');require(i.service_from===r.period_start&&i.service_through===addDays(r.period_end_exclusive,-1),'Palvelupäivien on vastattava laskutuskautta');}tax(r);const a=money(r,i.kind==='CREDIT'?-1:1);for(const k of Object.keys(a))require(a[k]===r[k],'Rivisumma ei täsmää');}creditLimit(i);};
     const canonicalRow=(table,row,exclude=[])=>Object.fromEntries(BILLING_SCHEMA_.tables[table].columns.filter(k=>!exclude.includes(k)).map(k=>[k,row[k]??null]));
     const digest=()=>e.hash(canonical({invoice:canonicalRow('Invoices',i,['immutable_hash','state','dispute_state','version','updated_at']),rows:rowsFor(i).map(r=>canonicalRow('InvoiceRows',r)),credit:get('CreditNotes',i.invoice_id)?canonicalRow('CreditNotes',get('CreditNotes',i.invoice_id)):null}));
-    if(m==='invoices.get'){const out=result(i),credit_links=t.CreditNotes.filter(c=>c.original_invoice_id===i.invoice_id||c.credit_invoice_id===i.invoice_id), credits=credit_links.filter(c=>c.original_invoice_id===i.invoice_id).map(c=>must('Invoices',c.credit_invoice_id)).filter(c=>c.state==='ISSUED');return {...out,credit_links,dispatches:t.Dispatches.filter(d=>d.invoice_id===i.invoice_id),balance:i.kind==='INVOICE'&&i.state==='ISSUED'?i.gross_cents+sum(credits,'gross_cents')-sum(t.PaymentAllocations.filter(a=>a.invoice_id===i.invoice_id),'amount_cents'):null};}
+    if(m==='invoices.get'){const out=result(i),credit_links=t.CreditNotes.filter(c=>c.original_invoice_id===i.invoice_id||c.credit_invoice_id===i.invoice_id);return {...out,credit_links,dispatches:t.Dispatches.filter(d=>d.invoice_id===i.invoice_id),balance:outstanding(i)};}
+    if(m==='invoices.reminderCheck'){
+      const b=outstanding(i);
+      const reason=b==null?'NOT_ISSUED':b<=0?'NO_BALANCE':i.dispute_state==='DISPUTED'?'DISPUTED':!i.due_date||i.due_date>=day?'NOT_OVERDUE':null;
+      return {eligible:reason===null,reason,balance:b,as_of:day,simulated:true,delivery_count:0};
+    }
     if(m==='invoices.preview'){if(i.version!==p.expected_version)err('CONFLICT','Versio muuttunut');let validation=[];if(i.state==='DRAFT'){try{validate();}catch(e){validation=[{code:e.billingCode||'INTERNAL',message:e.billingCode?e.message:'Virhe'}];}}return {snapshot:result(i),totals:totals(rowsFor(i)),draft_label:i.state==='DRAFT'?'LUONNOS':null,validation};}
     if(m==='invoices.updateDraft'){version(i);patch(i,p.patch||{});links(i);if(rowsFor(i).some(r=>r.subscription_id))require(p.rows==null,'Kausilaskun rivejä ei voi vaihtaa');if(i.kind==='CREDIT'){require(p.rows==null,'Hyvitysrivit lukittu; luo uusi luonnos');require(!Object.keys(p.patch||{}).some(k=>k!=='due_date'),'Hyvityksen tiedot tulevat alkuperäisestä laskusta');}const rs=p.rows==null?rowsFor(i):makeRows(i,p.rows);i.version++;i.updated_at=now;setRows(i,rs);audit(i,'UPDATE',i.version-1,i.version);return commit(i.invoice_id,result(i));}
     if(m==='invoices.abandonDraft'){version(i);string(p.reason);i.state='ABANDONED';i.version++;i.updated_at=now;save('Invoices',i);audit(i,'ABANDON',i.version-1,i.version,'USER_REQUEST');return commit(i.invoice_id,result(i));}

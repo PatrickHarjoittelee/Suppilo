@@ -73,7 +73,7 @@ function setup(){
     PropertiesService:{getScriptProperties:()=>({getProperties:()=>clone(props),getProperty:k=>props[k]??null,setProperty:(k,v)=>props[k]=v})},
     LockService:{getScriptLock:()=>({tryLock:()=>{if(held)return false;held=true;return true;},releaseLock:()=>{assert.equal(held,true);held=false;}})},
     Sheets:{Spreadsheets:{get:(id)=>metadata(id),Values:{batchGet:(id,p)=>({valueRanges:p.ranges.map(q=>values(id,q))})},batchUpdate:batch}},
-    Utilities:{getUuid:crypto.randomUUID,computeDigest:(_algorithm,s)=>digest(s),DigestAlgorithm:{SHA_256:'SHA_256'},Charset:{UTF_8:'UTF-8'},formatDate:()=>now,newBlob:html=>blob(html)},
+    Utilities:{getUuid:crypto.randomUUID,computeDigest:(_algorithm,s)=>digest(s),DigestAlgorithm:{SHA_256:'SHA_256'},Charset:{UTF_8:'UTF-8'},formatDate:(_date,zone,format)=>{assert.equal(zone,'Europe/Helsinki');assert.equal(format,'yyyy-MM-dd');return now;},newBlob:html=>blob(html)},
     DriveApp:{getFolderById:id=>{assert.equal(id,'TEST-ARCHIVE');return mockFolder;}},
     GmailApp:{sendEmail:()=>assert.fail('no real mail')},MailApp:{sendEmail:()=>assert.fail('no real mail')}
   });
@@ -196,4 +196,106 @@ test('#203 exact card date patch failure reuses draft; recurring interval and ro
   await recurringUI.run('saveBillingDraft()');
   const update=recurringUI.calls.findLast(x=>x.method==='invoices.updateDraft');assert.equal(update.params.rows,undefined);assert.equal(update.params.patch,undefined);
   assert.deepEqual(other.tables().InvoiceRows,before);
+});
+
+test('#203 actual RPC reconciles issue, payment, credit, reversal and export; repeated import is atomic and idempotent',()=>{
+  const s=setup();s.api.setup();
+  const d=setupDraft(s),i=s.ok('invoices.issue',{invoice_id:d.invoice.invoice_id,expected_version:d.version});
+  const archive=s.ok('pdf.archive',{invoice_id:i.invoice.invoice_id});
+  const invoiceId=i.invoice.invoice_id,hash=i.invoice.immutable_hash;
+  const bank={external_account_key:'BANK-TEST',external_transaction_id:'PM-203',amount_cents:4000,booking_date:'2027-01-31',reference:i.invoice.reference};
+  const req=crypto.randomUUID(),params={source:'SYNTHETIC',batch_id:'B-203',transactions:[bank]};
+  // Response lost after commit must replay the original result, not a second payment.
+  s.fail(1,true);
+  assert.equal(s.rpc('payments.import',params,req).error.code,'UNKNOWN_OUTCOME');
+  const op=s.ok('operations.get',{request_id:req});assert.equal(op.state,'COMMITTED');
+  const imported=s.ok('payments.import',params,req);assert.deepEqual(imported,op.result);
+  const paymentId=imported.accepted[0];
+  assert.equal(s.tables().Payments.length,1);assert.equal(s.tables().PaymentAllocations.length,1);
+  assert.equal(s.ok('payments.import',{...params,batch_id:'B-OTHER'}).duplicates[0],paymentId);
+  assert.equal(s.rpc('payments.import',{...params,transactions:[{...bank,amount_cents:4001}]}).error.code,'CONFLICT');
+  assert.equal(s.ok('invoices.get',{invoice_id:invoiceId}).balance,6000);
+  const cr=s.ok('invoices.creditDraft',{original_invoice_id:invoiceId,rows:[{original_row_id:i.rows[0].row_id,quantity_milli:1000,unit_net_cents:797}],reason:'Synthetic credit'});
+  s.ok('invoices.issue',{invoice_id:cr.invoice.invoice_id,expected_version:cr.version});
+  const totals=()=>s.ok('account.summary',{account_id:account}).totals;
+  const global=()=>s.ok('reskontra.summary',{});
+  const balance=()=>s.ok('invoices.get',{invoice_id:invoiceId}).balance;
+  assert.equal(balance(),5000);assert.equal(totals().open_cents,5000);assert.equal(global().open_cents,5000);
+  assert.equal(s.ok('invoices.list',{}).items.find(x=>x.invoice_id===invoiceId).balance_cents,5000);
+  const exp={period_start:'2027-01-01',period_end_exclusive:'2027-03-01',format:'csv'};
+  const exported=s.ok('exports.create',exp);assert.equal(exported.invoice_gross_cents,9000);assert.equal(exported.payment_cents,4000);assert.equal(exported.allocated_cents,4000);
+  assert.equal(exported.invoice_gross_cents-exported.allocated_cents,balance());
+  assert.equal(exported.invoice_tax.find(x=>x.invoice_id===invoiceId).tax_breakdown[0].vat_cents,2032);
+  assert.equal(exported.allocations[0].payment_id,paymentId);
+  assert.ok(exported.invoice_ids.includes(invoiceId));assert.ok(exported.credit_links.some(x=>x.original_invoice_id===invoiceId));
+  assert.equal(s.ok('exports.create',exp).export_id,exported.export_id);
+  assert.deepEqual(s.ok('exports.get',{export_id:exported.export_id}),exported);
+  // Past due: current server date and DISPUTED vs RESOLVED consistently.
+  s.day('2027-02-20');assert.equal(totals().overdue_cents,5000);
+  assert.equal(s.ok('invoices.reminderCheck',{invoice_id:invoiceId}).eligible,true);
+  const current=()=>s.ok('invoices.get',{invoice_id:invoiceId}).invoice;
+  s.ok('invoices.setDispute',{invoice_id:invoiceId,expected_version:current().version,dispute_state:'DISPUTED',reason:'Synthetic review'});
+  assert.equal(totals().disputed_cents,5000);assert.equal(totals().open_cents,0);assert.equal(global().overdue_cents,0);
+  const blocked=s.ok('invoices.reminderCheck',{invoice_id:invoiceId});assert.equal(blocked.reason,'DISPUTED');assert.equal(blocked.delivery_count,0);
+  s.ok('invoices.setDispute',{invoice_id:invoiceId,expected_version:current().version,dispute_state:'RESOLVED',reason:'Synthetic resolved'});
+  assert.equal(totals().overdue_cents,5000);assert.equal(global().overdue_cents,5000);
+  const reversal={source:'SYNTHETIC',batch_id:'R-203',transactions:[{...bank,external_transaction_id:'REV-203',booking_date:'2027-02-20',amount_cents:-4000,reverses_payment_id:paymentId}]};
+  const reversed=s.ok('payments.import',reversal).accepted[0];assert.equal(balance(),9000);assert.equal(global().open_cents,9000);
+  assert.deepEqual(s.ok('payments.import',reversal).duplicates,[reversed]);assert.equal(balance(),9000);
+  assert.equal(s.tables().PaymentAllocations.length,2);
+  assert.equal(s.tables().PaymentAllocations[1].reverses_allocation_id,s.tables().PaymentAllocations[0].allocation_id);
+  const newer=s.ok('exports.create',exp);assert.notEqual(newer.export_id,exported.export_id);assert.equal(newer.payment_cents,0);assert.equal(newer.allocated_cents,0);assert.equal(newer.invoice_gross_cents-newer.allocated_cents,balance());
+  assert.match(newer.csv_text,/MAKSUOIKAISU/);assert.deepEqual(s.ok('exports.get',{export_id:exported.export_id}),exported);
+  assert.equal(current().immutable_hash,hash);assert.equal(s.ok('pdf.archive',{invoice_id:invoiceId}).archive_hash,archive.archive_hash);
+  assert.ok(s.tables().Dispatches.every(x=>x.state==='PREPARED'&&x.sent_at===null));assert.equal(s.archives,1);assert.deepEqual(s.books.get('CRM-TEST').sheets,s.crmBefore);
+});
+
+test('#203 real RPC partial / excess payment, stale allocation, full payment after reminder draft and scopes',()=>{
+  const s=setup();s.api.setup();const d=setupDraft(s),i=s.ok('invoices.issue',{invoice_id:d.invoice.invoice_id,expected_version:d.version});
+  const id=i.invoice.invoice_id,snapshot=()=>s.snapshot();
+  const bank={source:'MANUAL_TEST',batch_id:'B-PART',transactions:[{external_account_key:'TEST',external_transaction_id:'T-1',booking_date:day,amount_cents:12000}]};
+  const payment=s.ok('payments.import',bank).accepted[0];assert.equal(s.ok('reskontra.summary',{}).unallocated_payments[0].remaining_cents,12000);
+  const before=snapshot();assert.equal(s.rpc('payments.allocate',{payment_id:payment,invoice_id:id,expected_version:i.version,amount_cents:10001}).error.code,'VALIDATION');assert.deepEqual(snapshot(),before);
+  s.ok('payments.allocate',{payment_id:payment,invoice_id:id,expected_version:i.version,amount_cents:4000});
+  assert.equal(s.rpc('payments.allocate',{payment_id:payment,invoice_id:id,expected_version:i.version,amount_cents:6000}).error.code,'CONFLICT');
+  s.day('2027-02-20');assert.equal(s.ok('invoices.reminderCheck',{invoice_id:id}).eligible,true);
+  const current=s.ok('invoices.get',{invoice_id:id}).invoice;
+  s.ok('payments.allocate',{payment_id:payment,invoice_id:id,expected_version:current.version,amount_cents:6000});
+  assert.equal(s.ok('invoices.reminderCheck',{invoice_id:id}).reason,'NO_BALANCE');assert.equal(s.tables().Dispatches.length,0);
+  assert.equal(s.ok('reskontra.summary',{}).unallocated_payments[0].remaining_cents,2000);
+  // Direct synthetic grant setup: one account-scoped viewer cannot read the global bank queue.
+  const sh=s.books.get('BILL-TEST').sheets.find(x=>x.title==='BillingAccess');
+  const grant={access_id:'SCOPED',identity:viewer,role:'viewer',scope_json:{account_ids:[account]},status:'ACTIVE',version:1};
+  sh.rows.push(schema.tables.BillingAccess.columns.map(k=>k.endsWith('_json')?JSON.stringify(grant[k]??null):grant[k]??''));
+  s.actor(viewer);
+  assert.equal(s.rpc('reskontra.summary',{}).error.code,'FORBIDDEN');
+  assert.equal(s.rpc('invoices.list',{}).error.code,'FORBIDDEN');
+  assert.equal(s.rpc('account.summary',{account_id:fixture.crm.accounts[1].spara_id}).error.code,'FORBIDDEN');
+  assert.equal(s.rpc('payments.import',bank).error.code,'FORBIDDEN');
+  assert.equal(s.rpc('exports.create',{period_start:day,period_end_exclusive:'2027-03-01'}).error.code,'FORBIDDEN');
+  assert.equal(s.rpc('account.summary',{account_id:account}).ok,true);
+  assert.equal(s.ok('invoices.list',{account_id:account}).items[0].balance_cents,0);
+});
+
+test('#203 actual current contract value uses effective terms and parent status, not past invoice rows',()=>{
+  const s=setup();s.api.setup();const d=setupDraft(s);const inv=s.ok('invoices.issue',{invoice_id:d.invoice.invoice_id,expected_version:d.version});
+  const c=s.tables().Contracts[0],sub=s.tables().Subscriptions[0];
+  const summary=()=>s.ok('account.summary',{account_id:account}).totals;
+  assert.equal(summary().mrr_net_cents,7968);
+  assert.equal(s.ok('account.summary',{account_id:account,as_of:'2027-01-30'}).totals.mrr_net_cents,0);
+  s.ok('contracts.save',{contract:c,expected_version:c.version,subscriptions:[{...sub,unit_net_cents:20000}]});
+  assert.equal(summary().mrr_net_cents,20000);assert.equal(s.ok('reskontra.summary',{}).arr_net_cents,240000);
+  assert.equal(s.ok('invoices.get',{invoice_id:inv.invoice.invoice_id}).rows[0].net_cents,7968);
+  const current=s.tables().Contracts[0],updatedSub=s.tables().Subscriptions[0];
+  s.ok('contracts.save',{contract:{...current,status:'PAUSED'},expected_version:current.version,subscriptions:[updatedSub]});
+  assert.equal(summary().mrr_net_cents,0);assert.equal(s.ok('reskontra.summary',{}).arr_net_cents,0);
+});
+
+test('#203 actual RPC list honors cursor for over 50 rows and default business date',()=>{
+  const s=setup();s.api.setup();
+  for(let n=0;n<53;n++)s.ok('invoices.createDraft',{account_id:account,currency:'EUR',rows:[line]});
+  const first=s.ok('invoices.list',{}),last=s.ok('invoices.list',{cursor:first.next_cursor});
+  assert.equal(first.items.length,50);assert.equal(last.items.length,3);assert.equal(last.next_cursor,null);
+  assert.equal(new Set([...first.items,...last.items].map(x=>x.invoice_id)).size,53);
+  assert.equal(s.ok('reskontra.summary',{}).as_of,day);
 });
