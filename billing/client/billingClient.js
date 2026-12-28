@@ -165,6 +165,38 @@
       };
     }
 
+    // #208 osa 1: myyntireskontran yhteenveto KAIKKIEN tilien yli (ei vain
+    // yhden — eri asia kuin account.summary). Samat laskukaavat kuin
+    // account.summary mutta aggregoituna. Ei virallisessa v1-sopimuksessa,
+    // sama tilanne kuin account.summary: puhdas UI-mukavuusmetodi.
+    function reskontraSummary(params) {
+      var asOf = (params && params.as_of) || new Date().toISOString().slice(0, 10);
+      var invoices = table('Invoices').filter(function (i) { return i.state === 'ISSUED' && i.kind === 'INVOICE'; });
+      var openCents = 0, overdueCents = 0, disputedCents = 0;
+      var forecast = { overdue: 0, d30: 0, d60: 0, d90plus: 0 };
+      invoices.forEach(function (inv) {
+        var balance = invoiceBalance(inv);
+        if (inv.dispute_state && inv.dispute_state !== 'NONE') { disputedCents += Math.max(0, balance); return; }
+        if (balance <= 0) return;
+        openCents += balance;
+        if (!inv.due_date) return;
+        if (inv.due_date < asOf) { overdueCents += balance; forecast.overdue += balance; return; }
+        var days = Math.round((new Date(inv.due_date) - new Date(asOf)) / 86400000);
+        if (days <= 30) forecast.d30 += balance;
+        else if (days <= 60) forecast.d60 += balance;
+        else forecast.d90plus += balance;
+      });
+      var mrrNetCents = table('Subscriptions').filter(function (s) { return s.status === 'ACTIVE'; }).reduce(function (a, s) { return a + monthlyNetCents(s); }, 0);
+      return {
+        ok: true,
+        data: {
+          as_of: asOf, open_cents: openCents, overdue_cents: overdueCents, disputed_cents: disputedCents,
+          forecast_cents: forecast, mrr_net_cents: mrrNetCents, arr_net_cents: mrrNetCents * 12,
+          open_invoice_count: invoices.filter(function (i) { return invoiceBalance(i) > 0; }).length
+        }
+      };
+    }
+
     // ── Tuoterekisteri ────────────────────────────────────────────────────
     function productsList(params) {
       var items = table('Products').filter(function (x) { return !(params && params.active_only) || x.active; });
@@ -226,20 +258,31 @@
       if (!a) fail('NOT_FOUND', 'CRM-tiliä ei löydy');
       return { name: a.juridinen_yhtio || a.yritys_nimi, tax_id: a.y_tunnus || '', address: a.osoite || '', postal_code: a.postinumero || '', city: a.kaupunki || '', country: 'FI' };
     }
-    function invoicesList(params) {
-      var items = table('Invoices').filter(function (i) { return i.account_id === (params && params.account_id) && (!params.state || i.state === params.state); });
-      return { ok: true, data: page(items, params) };
+    function accountName(accountId) {
+      var a = (crm.accounts || []).find(function (x) { return x.spara_id === accountId; });
+      return a ? (a.juridinen_yhtio || a.yritys_nimi) : accountId;
     }
+    // account_id on valinnainen (#208 osa 1: myyntireskontra tarvitsee
+    // listan KAIKKIEN tilien avoimista laskuista, ei vain yhden tilin).
+    // Säilyttää taaksepäinyhteensopivuuden: account_id annettuna käytös
+    // on täsmälleen sama kuin #205:ssä (vain sen tilin laskut).
+    function invoicesList(params) {
+      var p = params || {};
+      var items = table('Invoices').filter(function (i) {
+        if (p.account_id && i.account_id !== p.account_id) return false;
+        if (p.state && i.state !== p.state) return false;
+        return true;
+      }).map(function (i) { return Object.assign({ account_name: accountName(i.account_id), balance_cents: openBalanceOrNull(i) }, i); });
+      return { ok: true, data: page(items, p) };
+    }
+    // null laskulle jolla ei vielä ole saldokäsitettä (luonnos/hyvitys itse) —
+    // sama ehto molemmissa kutsupaikoissa (invoicesGet, invoicesList).
+    function openBalanceOrNull(inv) { return (inv.kind === 'INVOICE' && inv.state === 'ISSUED') ? invoiceBalance(inv) : null; }
     function invoicesGet(params) {
       var inv = must('Invoices', 'invoice_id', params && params.invoice_id);
       var out = invoiceResult(inv);
       var creditLinks = table('CreditNotes').filter(function (c) { return c.original_invoice_id === inv.invoice_id || c.credit_invoice_id === inv.invoice_id; });
-      var credits = creditLinks.filter(function (c) { return c.original_invoice_id === inv.invoice_id; })
-        .map(function (c) { return byId('Invoices', 'invoice_id', c.credit_invoice_id); }).filter(function (c) { return c && c.state === 'ISSUED'; });
-      var balance = (inv.kind === 'INVOICE' && inv.state === 'ISSUED')
-        ? inv.gross_cents + sum(credits, 'gross_cents') - sum(table('PaymentAllocations').filter(function (a) { return a.invoice_id === inv.invoice_id; }), 'amount_cents')
-        : null;
-      out.credit_links = creditLinks; out.dispatches = table('Dispatches').filter(function (d) { return d.invoice_id === inv.invoice_id; }); out.balance = balance;
+      out.credit_links = creditLinks; out.dispatches = table('Dispatches').filter(function (d) { return d.invoice_id === inv.invoice_id; }); out.balance = openBalanceOrNull(inv);
       return { ok: true, data: out };
     }
     function invoicesCreateDraft(params) {
@@ -336,7 +379,7 @@
     }
 
     var handlers = {
-      'account.summary': accountSummary,
+      'account.summary': accountSummary, 'reskontra.summary': reskontraSummary,
       'products.list': productsList, 'products.save': productsSave,
       'invoices.list': invoicesList, 'invoices.get': invoicesGet,
       'invoices.createDraft': invoicesCreateDraft, 'invoices.updateDraft': invoicesUpdateDraft,
