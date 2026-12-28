@@ -74,3 +74,18 @@ test('interrupted batch commits once, cursor paging and role checks',()=>{
  x.s.e.actor='viewer@example.invalid';x.s.tables.BillingAccess.push({access_id:'viewer2',identity:x.s.e.actor,role:'viewer',scope_json:{all_accounts:true},status:'ACTIVE',version:1});
  assert.equal(x.rpc('subscriptions.generateDue',{as_of:x.s.e.today()}).error.code,'FORBIDDEN');
 });
+
+test('paged batch resumes by cursor and resumed subscription only bills approved future anchor',()=>{
+ const x=recurringSetup();const c=x.s.tables.Contracts[0],sub=x.s.tables.Subscriptions[0];
+ const additional={...sub,subscription_id:undefined,version:undefined};
+ x.ok('contracts.save',{contract:c,expected_version:c.version,subscriptions:[additional]});
+ const a=x.ok('subscriptions.generateDue',{as_of:x.s.e.today(),limit:1});
+ assert.equal(a.drafts.length,1);assert.ok(a.next_cursor);
+ const b=x.ok('subscriptions.generateDue',{as_of:x.s.e.today(),limit:1,batch_cursor:a.next_cursor});
+ assert.equal(b.drafts.length,1);assert.equal(b.next_cursor,null);assert.equal(x.s.tables.Invoices.length,2);
+ const y=recurringSetup();let cc=y.s.tables.Contracts[0],ss=y.s.tables.Subscriptions[0];
+ y.ok('contracts.save',{contract:cc,expected_version:cc.version,subscriptions:[{...ss,status:'PAUSED',paused_on:'2027-01-31'}]});
+ y.s.e.today=()=> '2027-02-28';cc=y.s.tables.Contracts[0];ss=y.s.tables.Subscriptions[0];
+ y.ok('contracts.save',{contract:cc,expected_version:cc.version,subscriptions:[{...ss,status:'ACTIVE',resumed_on:'2027-02-28',next_charge_on:'2027-02-28'}]});
+ assert.equal(y.generate().drafts.length,1);assert.equal(y.s.tables.InvoiceRows[0].period_start,'2027-02-28');
+});
