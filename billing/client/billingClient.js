@@ -573,7 +573,7 @@
   // Käytettävissä ainoastaan Googlen autentikoidussa HtmlService-sivussa.
   // Pysyvä pyyntötunniste ja payloadin SHA-256, ei asiakas- tai laskudataa
   // tallennukseen. Web Lock serialisoi kirjoituspolun saman originin välilehdillä.
-  var readMethods = ['account.summary','reskontra.summary','products.list','invoices.list','invoices.get',
+  var readMethods = ['accounts.get','accounts.search','account.summary','reskontra.summary','products.list','invoices.list','invoices.get',
     'invoices.preview','invoices.reminderCheck','dispatches.get','contracts.list','exports.get','operations.get'];
   function createGoogleScriptTransport(scriptRun, platform) {
     if (!scriptRun || typeof scriptRun.withSuccessHandler !== 'function') throw new TypeError('HtmlService-transportti puuttuu');

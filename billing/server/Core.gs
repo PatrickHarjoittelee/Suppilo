@@ -11,20 +11,13 @@ const BillingCore_ = (() => {
   const safe = x => { require(Number.isSafeInteger(x),'Rahamäärä ylittää rajan'); return x; };
   const date = x => { require(typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)); const d=new Date(x+'T00:00:00Z'); require(!isNaN(d)&&d.toISOString().slice(0,10)===x);return x; };
   const addDays = (x,n) => { const d=new Date(date(x)+'T00:00:00Z'); d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10); };
-  // Apps Script's editor rejects BigInt literals. Divide the first operand
-  // before multiplication, so products stay exactly in the safe integer
-  // range even when the undivided a*b would exceed it. Nonnegative inputs.
-  const roundedProduct=(a,b,d)=>{
-    require(Number.isSafeInteger(a)&&a>=0&&Number.isSafeInteger(b)&&b>=0&&Number.isSafeInteger(d)&&d>0);
-    const whole=safe(Math.floor(a/d)*b),rest=safe((a%d)*b);
-    return safe(whole+Math.floor(safe(rest+Math.floor(d/2))/d));
-  };
+  const rounded = (x,y) => safe(Number((2n*x+y)/(2n*y)));
   const reference = base => { require(/^\d{3,19}$/.test(base)&&/^\d*[1-9]\d*$/.test(base)); const sum=[...base].reverse().reduce((a,d,i)=>a+Number(d)*[7,3,1][i%3],0);return base+((10-sum%10)%10); };
   const sum = (rs,k) => rs.reduce((a,r)=>safe(a+r[k]),0);
   const money = (r,sign=1) => {
     const q=integer(r.quantity_milli,1),p=integer(r.unit_net_cents),d=integer(r.discount_bps??0,0,10000),v=integer(r.vat_bps,0,10000);
-    const base=roundedProduct(q,p,1000),net=roundedProduct(base,10000-d,10000);
-    const vat=roundedProduct(net,v,10000);
+    const base=rounded(BigInt(q)*BigInt(p),1000n),net=rounded(BigInt(base)*BigInt(10000-d),10000n);
+    const vat=rounded(BigInt(net)*BigInt(v),10000n);
     return {net_cents:sign*net,vat_cents:sign*vat,gross_cents:safe(sign*(net+vat))};
   };
   const totals = rows => {
@@ -32,7 +25,7 @@ const BillingCore_ = (() => {
     return {net_cents:sum(rows,'net_cents'),vat_cents:sum(rows,'vat_cents'),gross_cents:sum(rows,'gross_cents'),tax_breakdown_json:Object.values(tax)};
   };
   const roles={
-    'products.list':['viewer','editor'],'products.save':['editor'],
+    'accounts.get':['viewer','editor','approver'],'accounts.search':['viewer','editor','approver'],'products.list':['viewer','editor'],'products.save':['editor'],
     'account.summary':['viewer','editor','approver','accountant'],'reskontra.summary':['viewer','editor','approver','accountant'],
     'payments.import':['accountant'],'payments.allocate':['accountant'],'exports.create':['accountant'],'exports.get':['accountant'],
     'invoices.list':['viewer','editor','approver','accountant'],'invoices.get':['viewer','editor','approver','accountant'],
@@ -57,12 +50,17 @@ const BillingCore_ = (() => {
     const get=(name,key)=>t[name].find(r=>r[BILLING_SCHEMA_.tables[name].primary_key]===key);
     const must=(name,key)=>{const a=get(name,key);if(!a)err('NOT_FOUND','Tietuetta ei löydy');return a;};
     const settings=k=>get('Settings',k)?.value_json;
-    if(settings('environment')!=='TEST'||settings('delivery_enabled')!==false)err('CONFIG_MISMATCH','Vain erillinen TEST-ympäristö sallittu');
+    const prod=e.mode==='PROD';
+    if(settings('environment')!==(prod?'PROD':'TEST')||settings('delivery_enabled')!==false)err('CONFIG_MISMATCH','Laskutusympäristö ei täsmää');
+    if(prod){
+      if(e.owner!==actor||settings('manual_pdf_enabled')!==true)err('FORBIDDEN','Tuotannon manuaalinen laskutus ei ole käytössä');
+      if(!['accounts.get','accounts.search','products.list','products.save','account.summary','reskontra.summary','invoices.list','invoices.get','invoices.createDraft','invoices.updateDraft','invoices.preview','invoices.issue','invoices.abandonDraft','invoices.creditDraft','operations.get','operations.cancelUnseen'].includes(m))err('NOT_READY','Vain manuaalinen PDF-laskutus');
+    }
     const grants=t.BillingAccess.filter(r=>r.identity.toLowerCase()===actor&&r.status==='ACTIVE');
     const permit=(method,account)=>{const allowed=roles[method];if(!allowed)err('NOT_READY','Toiminto ei ole vielä käytössä');
       if(!grants.some(g=>allowed.includes(g.role)&&(account==null?g.scope_json?.all_accounts===true:g.scope_json?.all_accounts===true||g.scope_json?.account_ids?.includes(account))))err('FORBIDDEN','Ei laskutusoikeutta');};
     const accountOf=(method,params)=>{
-      if(method==='invoices.createDraft'||method==='account.summary')return string(params.account_id);
+      if(method==='accounts.get'||method==='invoices.createDraft'||method==='account.summary')return string(params.account_id);
       if(method==='invoices.list')return params.account_id==null?null:string(params.account_id);
       if(method==='invoices.creditDraft')return must('Invoices',params.original_invoice_id).account_id;
       if(method.startsWith('invoices.'))return must('Invoices',params.invoice_id).account_id;
@@ -115,7 +113,17 @@ const BillingCore_ = (() => {
       if(i.deal_id||i.deal_account_id){require(i.deal_id&&i.deal_account_id===i.account_id);require(e.crm.getCrmDeal(i.deal_account_id,i.deal_id),'Kauppaa ei löydy');}
       if(i.recipient_contact_id)require(e.crm.getCrmContact(i.source_account_id||i.account_id,i.recipient_contact_id)||e.crm.getCrmContact(i.account_id,i.recipient_contact_id),'Kontaktia ei löydy');
     };
-    const party=a=>{require(a&&typeof a==='object');for(const k of ['name','tax_id','address','postal_code','city'])string(a[k],300);require(a.country==='FI','Vain Suomen kotimaan laskutus');};
+    const party=a=>{require(a&&typeof a==='object');for(const k of ['name','tax_id','address','postal_code','city'])string(a[k],300);require(a.country==='FI','Vain Suomen kotimaan laskutus');if(prod){require(/^\d{5}$/.test(a.postal_code),'Postinumero puuttuu');require(/^\d{7}-\d$/.test(a.tax_id),'Y-tunnus puuttuu');}};
+    const seller=a=>{
+      party(a);
+      if(!prod)return;
+      const iban=string(a.iban,40).replace(/\s/g,'').toUpperCase();
+      require(/^FI\d{16}$/.test(iban),'Virheellinen suomalainen IBAN');
+      const expanded=iban.slice(4)+iban.slice(0,4).replace(/[A-Z]/g,c=>String(c.charCodeAt(0)-55));
+      require([...expanded].reduce((r,n)=>(r*10+Number(n))%97,0)===1,'IBAN-tarkiste ei täsmää');
+      require(/^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/.test(a.bic),'BIC puuttuu');
+      require(a.vat_id==='FI'+a.tax_id.replace('-',''),'ALV-tunnus ei täsmää Y-tunnukseen');
+    };
     const allowedPatch=['buyer_snapshot_json','recipient_snapshot_json','due_date','service_from','service_through','order_ref','recipient_contact_id'];
     function patch(i,values){
       require(values&&typeof values==='object'&&!Array.isArray(values));
@@ -148,6 +156,11 @@ const BillingCore_ = (() => {
       recipient_snapshot_json:null,invoice_number:null,reference:null,issue_date:null,due_date:addDays(day,integer(settings('payment_term_days')??14,0,365)),
       service_from:null,service_through:null,dispute_state:'NONE',created_at:now,created_by:actor,updated_at:now});
     const page=(items)=>{const limit=integer(p.limit??50,1,100),start=p.cursor==null?0:integer(Number(p.cursor),0,10000000);return {items:copy(items.slice(start,start+limit)),next_cursor:start+limit<items.length?String(start+limit):null};};
+    if(m==='accounts.get')return copy(account(p.account_id));
+    if(m==='accounts.search'){
+      const q=string(p.query,100);require(q.length>=2,'Anna vähintään kaksi merkkiä');
+      return {items:copy(e.crm.searchAccounts(q))};
+    }
     if(m==='products.list')return page(t.Products.filter(x=>!p.active_only||x.active));
     if(m==='products.save'){
       const x=p.product;require(x&&typeof x==='object');const prior=x.product_id?must('Products',x.product_id):null;
@@ -188,7 +201,7 @@ const BillingCore_ = (() => {
       const active=(x)=>x.status==='ACTIVE'&&x.start_on<=as&&(!x.end_on||x.end_on>=as);
       const subs=t.Subscriptions.filter(s=>active(s)&&(!s.resumed_on||s.resumed_on<=as)&&contracts.some(c=>c.contract_id===s.contract_id&&active(c)));
       let mrr=0,arr=0;
-      for(const s of subs){const net=money(s).net_cents;mrr=safe(mrr+(s.cadence==='ANNUAL'?roundedProduct(net,1,12):net));arr=safe(arr+(s.cadence==='ANNUAL'?net:safe(net*12)));}
+      for(const s of subs){const net=money(s).net_cents;mrr=safe(mrr+(s.cadence==='ANNUAL'?rounded(BigInt(net),12n):net));arr=safe(arr+(s.cadence==='ANNUAL'?net:safe(net*12)));}
       return {as_of:as,invoiced_net_cents:sum(issued,'net_cents'),invoiced_gross_cents:sum(issued,'gross_cents'),
         open_cents:open,overdue_cents:overdue,disputed_cents:disputed,credit_balance_cents:credit,
         year_net_cents:sum(issued.filter(i=>i.issue_date?.slice(0,4)===as.slice(0,4)),'net_cents'),
@@ -332,7 +345,7 @@ const BillingCore_ = (() => {
         for(const k of ['net_cents','vat_cents','gross_cents'])require(-sum(rs,k)<=o[k],'Hyvitys ylittää alkuperäisen rivin jäljellä olevan summan');
       }
     }
-    const validate=()=>{links(i);party(i.seller_snapshot_json);party(i.buyer_snapshot_json);date(i.service_from);date(i.service_through??i.service_from);require(!i.service_through||i.service_through>=i.service_from);date(i.due_date);require(i.due_date>=day||i.kind==='CREDIT','Eräpäivä on menneisyydessä');require(rowsFor(i).length>0);for(const r of rowsFor(i)){if(r.subscription_id){const sub=must('Subscriptions',r.subscription_id),contract=must('Contracts',sub.contract_id);require(contract.account_id===i.account_id&&BillingSubscriptions_.validPeriod(sub,contract,r.period_start,r.period_end_exclusive),'Laskutuskausi tai sopimus ei ole voimassa');require(i.service_from===r.period_start&&i.service_through===addDays(r.period_end_exclusive,-1),'Palvelupäivien on vastattava laskutuskautta');}tax(r);const a=money(r,i.kind==='CREDIT'?-1:1);for(const k of Object.keys(a))require(a[k]===r[k],'Rivisumma ei täsmää');}creditLimit(i);};
+    const validate=()=>{links(i);seller(i.seller_snapshot_json);party(i.buyer_snapshot_json);date(i.service_from);date(i.service_through??i.service_from);require(!i.service_through||i.service_through>=i.service_from);date(i.due_date);require(i.due_date>=day||i.kind==='CREDIT','Eräpäivä on menneisyydessä');require(rowsFor(i).length>0);for(const r of rowsFor(i)){if(r.subscription_id){const sub=must('Subscriptions',r.subscription_id),contract=must('Contracts',sub.contract_id);require(contract.account_id===i.account_id&&BillingSubscriptions_.validPeriod(sub,contract,r.period_start,r.period_end_exclusive),'Laskutuskausi tai sopimus ei ole voimassa');require(i.service_from===r.period_start&&i.service_through===addDays(r.period_end_exclusive,-1),'Palvelupäivien on vastattava laskutuskautta');}tax(r);const a=money(r,i.kind==='CREDIT'?-1:1);for(const k of Object.keys(a))require(a[k]===r[k],'Rivisumma ei täsmää');}creditLimit(i);};
     const canonicalRow=(table,row,exclude=[])=>Object.fromEntries(BILLING_SCHEMA_.tables[table].columns.filter(k=>!exclude.includes(k)).map(k=>[k,row[k]??null]));
     const digest=()=>e.hash(canonical({invoice:canonicalRow('Invoices',i,['immutable_hash','state','dispute_state','version','updated_at']),rows:rowsFor(i).map(r=>canonicalRow('InvoiceRows',r)),credit:get('CreditNotes',i.invoice_id)?canonicalRow('CreditNotes',get('CreditNotes',i.invoice_id)):null}));
     if(m==='invoices.get'){const out=result(i),credit_links=t.CreditNotes.filter(c=>c.original_invoice_id===i.invoice_id||c.credit_invoice_id===i.invoice_id);return {...out,credit_links,dispatches:t.Dispatches.filter(d=>d.invoice_id===i.invoice_id),balance:outstanding(i)};}
@@ -348,7 +361,8 @@ const BillingCore_ = (() => {
     if(m==='invoices.issue'){
       if(!old){
         version(i);validate();
-        const seq=integer(settings('next_invoice_number'),100,999999999), prefix=string(settings('invoice_prefix'),20);require(prefix.startsWith('TEST-'),'Testisarja pakollinen');
+        const seq=integer(settings('next_invoice_number'),100,prod?999999999999999:999999999), prefix=string(settings('invoice_prefix'),20);
+        require(prod?/^SP-[A-Z0-9]{0,8}$/.test(prefix):prefix.startsWith('TEST-'),'Laskunumerosarja ei täsmää ympäristöön');
         const number=prefix+seq, ref=reference(String(seq));if(t.Invoices.some(x=>x.invoice_number===number||x.reference===ref)||t.Operations.some(o=>o.reserved_number===number))err('DUPLICATE','Laskunumero on jo varattu');
         const setting=must('Settings','next_invoice_number');setting.value_json=seq+1;setting.version++;setting.updated_at=now;setting.updated_by=actor;
         Object.assign(i,totals(rowsFor(i)),{state:'ISSUING',invoice_number:number,reference:ref,issue_date:day,issued_at:now,issued_by:actor,updated_at:now,version:i.version+1});i.immutable_hash=digest();

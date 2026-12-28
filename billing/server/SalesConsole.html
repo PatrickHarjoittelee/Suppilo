@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="fi"><head><base target="_top"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+*{box-sizing:border-box}body{font:15px system-ui,sans-serif;background:#f4f7f6;color:#17342e;margin:0}main{max-width:1000px;margin:auto;padding:20px}h1{font-size:26px;margin:12px 0}h2{font-size:19px;margin:0 0 14px}section{background:white;border:1px solid #d5e0dc;border-radius:12px;padding:20px;margin:16px 0}label{display:block;font-weight:600;margin:8px 0}input,select{width:100%;padding:10px;border:1px solid #aebfba;border-radius:6px;color:#17342e;background:white;font:inherit}button{background:#17634d;color:white;border:0;border-radius:7px;padding:11px 15px;margin:4px 4px 4px 0;cursor:pointer;font:inherit}button:disabled{opacity:.5;cursor:default}.secondary{background:#e8efeb;color:#17342e}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px}.line{display:grid;grid-template-columns:3fr 1fr 1fr 1fr auto;gap:8px;align-items:end;margin:8px 0}.amount{font-size:22px;font-weight:700}#message{white-space:pre-wrap;min-height:28px;overflow-wrap:anywhere}#list{display:grid;gap:6px}#list button{text-align:left}.notice{font-size:14px;color:#526961}a{color:#17634d} [hidden]{display:none!important}@media(max-width:600px){.line{grid-template-columns:1fr 1fr}.line label:first-child{grid-column:span 2}}
+</style></head>
+<body><main><h1>Myyntilaskut</h1><p class="notice">Luo, tarkista ja vahvista lasku. PDF tallentuu yksityiseen Drive-arkistoon. Lähetä lasku itse vastaanottajalle.</p>
+<div id="message" role="status" aria-live="polite"></div><button id="recover" class="secondary">Tarkista kesken jäänyt toiminto</button>
+<section><h2>Asiakas</h2><label>Hae CRM-tiliä nimellä tai tunnuksella<input id="search" autocomplete="off"></label><button id="find">Hae</button><label>Valitse asiakas<select id="accounts"><option value="">Ei valittuna</option></select></label><div id="buyer" class="grid"><label>Nimi<input id="name"></label><label>Y-tunnus<input id="tax_id"></label><label>Osoite<input id="address"></label><label>Postinumero<input id="postal_code"></label><label>Kaupunki<input id="city"></label></div></section>
+<section><h2>Laskurivit</h2><p class="notice">Kotimaan laskutus, ALV 25,5 %. Hinnat verottomina.</p><div id="rows"></div><button id="add" class="secondary">Lisää rivi</button><div class="grid"><label>Palvelun alkupäivä<input id="service_from" type="date"></label><label>Palvelun loppupäivä (valinnainen)<input id="service_through" type="date"></label><label>Eräpäivä<input id="due_date" type="date"></label><label>Tilausviite (valinnainen)<input id="order_ref"></label></div><button id="create">Luo luonnos</button><button id="save" hidden>Tallenna luonnos</button><button id="preview" hidden>Esikatsele</button><button id="issue" hidden>Vahvista lasku</button><button id="archive" hidden>Arkistoi PDF</button><button id="reset" class="secondary">Uusi lasku</button><div id="summary"></div><p><a id="pdf" hidden target="_blank" rel="noopener">Avaa arkistoitu PDF Drivessä</a></p></section>
+<section><h2>Tallennetut laskut</h2><button id="refresh" class="secondary">Päivitä lista</button><button id="more" class="secondary" hidden>Lisää laskuja</button><div id="list"></div></section></main>
+<?!= includeBillingClient_(); ?>
+<script>
+'use strict';
+const $=id=>document.getElementById(id),keys=['name','tax_id','address','postal_code','city'];
+let current=null,previewVersion=null,busy=false,cursor=null,unsaved=false;
+const money=x=>(x/100).toLocaleString('fi-FI',{style:'currency',currency:'EUR'});
+function tell(msg){$('message').textContent=msg;}
+async function call(method,params){const r=await billingClient.call(method,params);if(!r.ok)throw Error(r.error.message+' ('+r.error.code+')');return r.data;}
+function ui(){
+  const state=current?.invoice?.state;
+  $('create').hidden=!!current;$('save').hidden=state!=='DRAFT';$('preview').hidden=state!=='DRAFT';
+  $('issue').hidden=state!=='ISSUING'&&(state!=='DRAFT'||previewVersion!==current?.version);$('issue').textContent=state==='ISSUING'?'Jatka keskeytynyttä vahvistusta':'Vahvista lasku';
+  $('archive').hidden=state!=='ISSUED';$('accounts').disabled=!!current||busy;
+  [...document.querySelectorAll('button')].forEach(b=>b.disabled=busy);
+  const readonly=!!current&&state!=='DRAFT';
+  [...document.querySelectorAll('#buyer input,#rows input,#rows button,#service_from,#service_through,#due_date,#order_ref,#add')].forEach(el=>el.disabled=readonly||busy);
+}
+function job(fn){return async()=>{if(busy)return;busy=true;ui();tell('');try{await fn();}catch(e){tell(e.message||'Toiminto epäonnistui.');}finally{busy=false;ui();}};}
+function showSummary(d){
+  $('summary').replaceChildren();const a=document.createElement('p');a.className='amount';a.textContent='Yhteensä '+money(d.totals.gross_cents);
+  const b=document.createElement('p');b.textContent='Veroton '+money(d.totals.net_cents)+' | ALV '+money(d.totals.vat_cents);
+  const c=document.createElement('p');c.textContent=[d.invoice.invoice_number,d.invoice.state,d.invoice.reference?'Viite '+d.invoice.reference:'',d.invoice.issue_date?'Laskupäivä '+d.invoice.issue_date:''].filter(Boolean).join(' · ');
+  $('summary').append(a,b,c);
+}
+function row(r={}){
+  const box=document.createElement('div');box.className='line';
+  const fields=[['description','Selite','text',r.description||''],['quantity_milli','Määrä','number',r.quantity_milli==null?1:r.quantity_milli/1000],['unit','Yksikkö','text',r.unit||'kpl'],['unit_net_cents','€/yks.','number',r.unit_net_cents==null?'':r.unit_net_cents/100]];
+  for(const [key,label,type,value] of fields){const l=document.createElement('label'),input=document.createElement('input');l.textContent=label;input.type=type;input.dataset.field=key;input.value=value;if(type==='number'){input.min='0';input.step=key==='quantity_milli'?'0.001':'0.01';}l.append(input);box.append(l);}
+  const x=document.createElement('button');x.type='button';x.className='secondary';x.textContent='Poista';x.addEventListener('click',()=>{box.remove();dirty();});box.append(x);$('rows').append(box);ui();
+}
+function rows(){return [...$('rows').children].map(el=>{
+  const get=k=>el.querySelector('[data-field='+k+']').value;
+  const quantity=get('quantity_milli'),price=get('unit_net_cents');
+  if(!/^\d+(?:\.\d{1,3})?$/.test(quantity)||!/^\d+(?:\.\d{1,2})?$/.test(price))throw Error('Tarkista määrä ja veroton yksikköhinta.');
+  return {description:get('description').trim(),quantity_milli:Math.round(Number(quantity)*1000),unit:get('unit').trim(),unit_net_cents:Math.round(Number(price)*100),discount_bps:0,vat_bps:2550,tax_code:'FI_STANDARD'};
+});}
+function buyer(p){for(const k of keys)$(k).value=p?.[k]||'';}
+function fill(d){
+  current=d;previewVersion=null;unsaved=false;buyer(d.invoice.buyer_snapshot_json);$('accounts').replaceChildren(new Option(d.invoice.buyer_snapshot_json?.name||d.invoice.account_id,d.invoice.account_id));$('accounts').value=d.invoice.account_id;
+  $('rows').replaceChildren();d.rows.forEach(row);for(const k of ['service_from','service_through','due_date','order_ref'])$(k).value=d.invoice[k]||'';
+  showSummary(d);$('pdf').hidden=true;$('pdf').removeAttribute('href');
+  const ar=d.dispatches?.find(x=>x.archive_id);if(ar)showPdf(ar.archive_id);ui();
+}
+function showPdf(id){if(!/^[A-Za-z0-9_-]+$/.test(id))throw Error('Arkistotunniste ei kelpaa');$('pdf').href='https://drive.google.com/file/d/'+id+'/view';$('pdf').hidden=false;}
+function dirty(){previewVersion=null;unsaved=true;ui();}
+function patch(){return {buyer_snapshot_json:{...Object.fromEntries(keys.map(k=>[k,$(k).value.trim()])),country:'FI'},service_from:$('service_from').value||null,service_through:$('service_through').value||null,due_date:$('due_date').value||null,order_ref:$('order_ref').value.trim()||null};}
+async function refresh(append=false){
+  const data=await call('invoices.list',{limit:30,cursor:append?cursor:null});
+  if(!append)$('list').replaceChildren();
+  data.items.forEach(i=>{const b=document.createElement('button');b.className='secondary';b.textContent=[i.invoice_number||'Luonnos',i.account_name,i.state,money(i.gross_cents)].join(' · ');b.addEventListener('click',job(async()=>fill(await call('invoices.get',{invoice_id:i.invoice_id}))));$('list').append(b);});
+  cursor=data.next_cursor;$('more').hidden=!cursor;
+}
+function reset(){current=null;previewVersion=null;unsaved=false;$('accounts').replaceChildren(new Option('Ei valittuna',''));buyer(null);$('rows').replaceChildren();row();for(const k of ['service_from','service_through','due_date','order_ref'])$(k).value='';$('summary').replaceChildren();$('pdf').hidden=true;$('pdf').removeAttribute('href');ui();}
+try{billingClient.setTransport(billingClient.createGoogleScriptTransport(google.script.run));}
+catch(e){tell('Suojattu Google-yhteys puuttuu.');throw e;}
+$('find').onclick=job(async()=>{if(current)throw Error('Valitse ensin Uusi lasku.');const d=await call('accounts.search',{query:$('search').value.trim()});$('accounts').replaceChildren(new Option('Valitse asiakas',''),...d.items.map(a=>new Option(a.name+' · '+a.tax_id,a.account_id)));tell(d.items.length?'Valitse asiakas.':'Ei osumia.');});
+$('accounts').onchange=job(async()=>{if(!$('accounts').value){buyer(null);return;}const a=await call('accounts.get',{account_id:$('accounts').value});buyer({name:a.juridinen_yhtio||a.yritys_nimi,tax_id:a.y_tunnus,address:a.osoite,postal_code:a.postinumero,city:a.kaupunki});});
+$('add').onclick=()=>{row();dirty();};document.addEventListener('input',e=>{if(e.target.id!=='search')dirty();});
+$('create').onclick=job(async()=>{const account=$('accounts').value;if(!account)throw Error('Valitse CRM-asiakas.');const saved=patch(),draft=await call('invoices.createDraft',{account_id:account,currency:'EUR',rows:rows()});fill(draft);buyer(saved.buyer_snapshot_json);for(const k of ['service_from','service_through','due_date','order_ref'])if(saved[k])$(k).value=saved[k];unsaved=true;tell('Luonnos luotu. Täydennä tiedot ja tallenna luonnos.');await refresh();});
+$('save').onclick=job(async()=>{fill(await call('invoices.updateDraft',{invoice_id:current.invoice.invoice_id,expected_version:current.version,patch:patch(),rows:rows()}));tell('Luonnos tallennettu.');});
+$('preview').onclick=job(async()=>{if(unsaved)throw Error('Tallenna muutokset ensin.');const p=await call('invoices.preview',{invoice_id:current.invoice.invoice_id,expected_version:current.version});fill(p.snapshot);if(p.validation?.length){tell(p.validation.map(x=>x.message).join('\n'));return;}previewVersion=current.version;tell('Tarkista tallennettu ostaja, laskurivit, päivämäärät ja summa ennen vahvistamista.');});
+$('issue').onclick=job(async()=>{const continuing=current.invoice.state==='ISSUING';if(!continuing&&previewVersion!==current.version)throw Error('Esikatsele ensin.');if(!confirm('Vahvistetaanko lasku '+money(current.totals.gross_cents)+'? Laskunumero varataan ja sisältö lukitaan.'))return;fill(await call('invoices.issue',{invoice_id:current.invoice.invoice_id,expected_version:continuing?current.version-1:current.version}));tell('Lasku vahvistettu. Arkistoi PDF ennen lähettämistä.');await refresh();});
+$('archive').onclick=job(async()=>{const d=await call('pdf.archive',{invoice_id:current.invoice.invoice_id});showPdf(d.archive_id);tell('PDF arkistoitu. Voit avata ja lähettää sen itse.');});
+$('recover').onclick=job(async()=>{const r=await billingClient.reviewPending();tell('Palautustila: '+r.state+'. Päivitä lista ja tarkista viimeisin lasku ennen jatkamista.');await refresh();});
+$('reset').onclick=()=>{if(!current||confirm('Suljetaanko nykyinen lasku? Tallennetut laskut säilyvät.'))reset();};$('refresh').onclick=job(()=>refresh());$('more').onclick=job(()=>refresh(true));reset();$('refresh').click();
+</script></body></html>

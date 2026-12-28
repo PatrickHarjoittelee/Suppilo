@@ -66,3 +66,34 @@ test('PDF tampered invoice blocked before Drive; viewer cannot archive',()=>{
  x.s.e.actor='viewer@example.invalid';x.s.tables.BillingAccess.push({access_id:'viewer2',identity:x.s.e.actor,role:'viewer',scope_json:{all_accounts:true},status:'ACTIVE',version:1});
  assert.equal(x.delivery('pdf.archive',{invoice_id:id}).error.code,'FORBIDDEN');
 });
+
+test('isolated PROD owner can issue and archive payment PDF, but never send or automate',()=>{
+ const s=setup();
+ const set=(key,v)=>{const a=s.tables.Settings.find(x=>x.key===key);if(a)a.value_json=v;else s.tables.Settings.push({key,value_json:v,version:1});};
+ set('environment','PROD');set('manual_pdf_enabled',true);set('next_invoice_number',7300000001);set('invoice_prefix','SP-');
+ const bban='00000000000000',check=String(98-Number(BigInt(bban+'151800')%97n)).padStart(2,'0');
+ const fakeIban='FI'+check+bban;
+ set('seller',{...seller,tax_id:'1234567-1',vat_id:'FI12345671',iban:fakeIban,bic:'TESTFIHH'});
+ s.a.y_tunnus='7654321-2';
+ assert.equal(s.rpc('invoices.list',{}).error.code,'CONFIG_MISMATCH');
+ s.e.mode='PROD';s.e.owner='other@example.invalid';
+ assert.equal(s.rpc('invoices.list',{}).error.code,'FORBIDDEN');
+ s.e.owner=s.e.actor;
+ assert.equal(s.rpc('payments.import',{}).error.code,'NOT_READY');
+ let d=s.draft();const p=s.ok('invoices.preview',{invoice_id:d.invoice.invoice_id,expected_version:d.version});assert.equal(p.validation.length,0);
+ const i=s.issue(d);assert.equal(i.invoice.invoice_number,'SP-7300000001');assert.equal(i.invoice.reference,api.core.reference('7300000001'));
+ let captured='',writes=0; s.e.archive={find:()=>null,create:(id,html)=>{captured=html;writes++;return {id:'private-file',hash:crypto.createHash('sha256').update(html).digest('hex')};}};
+ const delivery=(method,params)=>clone(api.delivery.serve({api_version:1,method,params,request_id:crypto.randomUUID()},s.e));
+ assert.equal(delivery('dispatches.send',{invoice_id:i.invoice.invoice_id}).error.code,'FORBIDDEN');
+ const a=delivery('pdf.archive',{invoice_id:i.invoice.invoice_id});
+ assert.equal(a.ok,true,JSON.stringify(a));assert.equal(writes,1);
+ assert.match(captured,/IBAN FI/);assert.match(captured,/ALV-tunnus FI12345671/);assert.doesNotMatch(captured,/TESTI – EI MAKSETTAVAKSI/);
+ assert.equal(delivery('pdf.archive',{invoice_id:i.invoice.invoice_id}).ok,true);assert.equal(writes,1);
+ set('manual_pdf_enabled',false);
+ assert.equal(delivery('pdf.archive',{invoice_id:i.invoice.invoice_id}).error.code,'FORBIDDEN');
+});
+test('incomplete production configuration is rejected before touching any sheet',()=>{
+ ctx.PropertiesService={getScriptProperties:()=>({getProperties:()=>({BILLING_ENVIRONMENT:'PROD',BILLING_DELIVERY_ENABLED:'false',BILLING_PROD_MANUAL_ENABLED:'true'})})};
+ ctx.Sheets={Spreadsheets:{get:()=>{throw Error('must not read')}}};
+ assert.throws(()=>api.config(),/varmennettu testiketju/);
+});

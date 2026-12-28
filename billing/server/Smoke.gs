@@ -2,7 +2,7 @@
 // workbooks. Never installed as a trigger or called from google.script.run.
 function runBillingSmokeTest_(){
   const cfg=billingConfig_(),actor=Session.getActiveUser().getEmail().toLowerCase();
-  if(actor!==cfg.owner)billingFail_('FORBIDDEN','Vain testinomistaja');
+  if(cfg.mode!=='TEST'||actor!==cfg.owner)billingFail_('FORBIDDEN','Vain testinomistaja');
   setupBillingTest_();
   const env=billingEnvironment_(cfg,actor),props=PropertiesService.getScriptProperties(),key='BILLING_TEST_SMOKE_PLAN';
   const account='ID99990001',names=['product','contract','generate','prepare','issue','archive','simulate','payment','credit','creditIssue','export'];
@@ -75,7 +75,8 @@ function runBillingSmokeTest_(){
 // deploy publicly; identity comes from the authenticated Google session.
 function doGet(){
   const cfg=billingConfig_(),actor=Session.getActiveUser().getEmail().toLowerCase();
-  if(!actor||actor!==cfg.owner)billingFail_('FORBIDDEN','Vain testinomistaja');
+  if(!actor||actor!==cfg.owner)billingFail_('FORBIDDEN','Vain omistaja');
+  if(cfg.mode==='PROD')return HtmlService.createTemplateFromFile('SalesConsole').evaluate().setTitle('Suppilo – Myyntilaskut');
   return HtmlService.createTemplateFromFile('SmokeConsole').evaluate().setTitle('Suppilo – TEST-laskutus');
 }
 function includeBillingClient_(){
