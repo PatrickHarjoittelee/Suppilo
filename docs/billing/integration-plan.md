@@ -97,3 +97,36 @@ kohdistamattomien erien erillistä käsittelyä.
 ei oikeaa eikä simuloitua dispatch-kirjausta, DISPUTED, maksettu, ei vielä
 erääntynyt tai muu kuin vahvistettu lasku hylätään. Varsinaisen
 toimituksen hyväksyntä ja uudelleentarkistus pysyvät julkaisuporttina.
+
+### #203: käyttöliittymän turvallinen palautus ja reskontralista
+
+Autentikoitu HtmlService-sovitin säilyttää selaimessa vain metodi-, UUID-
+ja SHA-256-palautusmerkinnän, ei lasku- tai asiakastietoja. Käytetään
+saman originin Web Lockia ja pysyvää tallennusta; jos niitä ei ole
+saatavilla, ei lähetetä kirjoitusta. Epäselvä vastaus jättää merkinnän.
+Samaa syötettä uusiessa tarkistetaan ensin operations.get; COMMITTED
+palauttaa oikean tuloksen, NOT_FOUND tai laskun RESERVED voidaan uusia
+vain samalla UUID:llä ja samalla payloadilla. Eri syöte pysähtyy. Käyttäjä
+voi tarkistaa ja kuitata vahvistetun edellisen toiminnon sekä avata jo
+tallennetun luonnoksen. Ei uutta UUID:ta tuntemattoman mutaation vuoksi.
+Sovitin ei ole vielä liitetty sivulle tai julkaistu Googlessa.
+
+Reskontra ja asiakaskortti lukevat kaikki laskusivut (eivät ensimmäisen
+50 laskun osajoukkoa). Reskontra käyttää serverin päivää, ei selaimen UTC-
+päivää, ja tarkistaa listan sekä yhteenvedon avoin/riita/count-lukujen
+yhtenevyyden. Ristiriidassa näkyy päivityspyyntö, ei toimenpidepainikkeita.
+RESOLVED-lasku näkyy tavalliseen tapaan. Simuloitu muistutus tarkistaa
+tuoreen service-eligibiliteetin ja saldon; muuttunut saldo vaatii uuden
+esikatselun. Ei kutsua dispatches.send.
+
+Katselmuksen korjaus: luonnoksen ensimmäisen palvelupäiväpäivityksen
+UNKNOWN_OUTCOME säilyttää alkuperäisen patch-only-pyynnön muistissa;
+saman toiminnon uusinta käyttää täsmälleen samaa sisältöä. Uudet
+muutokset tallennetaan erikseen varmistuksen jälkeen. Jos sivu on
+ladattu uudelleen eikä alkuperäistä syötettä enää ole, käyttäjän
+"Tarkista / vapauta tekemätön pyyntö" -valinta tarkistaa tilan ensin.
+NOT_FOUND ei yksinään vapauta lukkoa: `operations.cancelUnseen` tallentaa
+samalla serverilukolla FAILED_SAFE-merkinnän juuri tuolle UUID:lle.
+Myöhäinen alkuperäinen pyyntö ei voi enää kirjoittaa. Jos se ehti
+COMMITTED/RESERVED, sitä ei muuteta. Vain alkuperäiseen metodiin
+valtuutettu all_accounts TEST-käyttäjä voi tehdä tämän peruutuksen.

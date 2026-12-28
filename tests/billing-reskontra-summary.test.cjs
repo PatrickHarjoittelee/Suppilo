@@ -15,8 +15,8 @@ test('reskontra.summary yhdellä tilillä täsmää account.summaryn lukuihin', 
   const r = await billingClient.call('reskontra.summary', { as_of: '2027-01-16' });
   assert.equal(r.ok, true);
   assert.equal(r.data.overdue_cents, CANON.expected['overdue_cents_on_2027-01-16']);
-  assert.equal(r.data.mrr_net_cents, CANON.expected.mrr_net_cents);
-  assert.equal(r.data.arr_net_cents, CANON.expected.arr_net_cents);
+  assert.equal(r.data.mrr_net_cents, 0, 'tuleva sopimus ei ole aktiivinen');
+  assert.equal(r.data.arr_net_cents, 0);
   assert.equal(r.data.open_cents, CANON.expected.balance_cents);
   assert.equal(r.data.forecast_cents.overdue, CANON.expected['overdue_cents_on_2027-01-16']);
 });
