@@ -21,7 +21,7 @@ Luonnoksen päivittäminen: patch sisältää buyer_snapshot_json, recipient_sna
 
 Koko RPC ScriptLockin alla. Sheets batchUpdate päivittää muutetut taulut atomisesti samassa tiedostossa. Vahvistuksen ensimmäinen commit tallentaa numeron, viitteen, snapshotin ja RESERVED-operaation sekä kasvattaa numerointia. Toinen commit viimeistelee ISSUED-tilan. Aikakatkaisun jälkeen operations.get samalla request_id:llä. RESERVED: toista täsmälleen sama invoices.issue-pyyntö samalla tunnisteella. COMMITTED: käytä tulosta. Älä luo uutta pyyntötunnistetta vahvistukseen. Hash-poikkeamassa älä muuta laskurivejä käsin, selvitä varaus ja kirjausketju.
 
-Viite lasketaan 7-3-1-painoilla, valuutta EUR. Raha sentteinä ja BigInt-välilaskut. Lasku max 40 riviä ja yhden Sheets-solun kokoraja varmistetaan ennen numerovarausta. Volumeja varten taulujen täysi lukeminen ja muuttuneiden taulujen kirjoitus on MVP:n rajoite; käytä PostgreSQL-adapteria tai optimoi päivitys ennen suurempaa volyymia. Ei oikeassa Google-palvelussa testattua suorituskykylupausta.
+Viite lasketaan 7-3-1-painoilla, valuutta EUR. Raha sentteinä, turvalliset kokonaisluvut ja jakolaskulla pilkotut täsmälliset välitulot (Apps Scriptin editori ei hyväksy BigInt-literaaleja). Lasku max 40 riviä ja yhden Sheets-solun kokoraja varmistetaan ennen numerovarausta. Volumeja varten taulujen täysi lukeminen ja muuttuneiden taulujen kirjoitus on MVP:n rajoite; käytä PostgreSQL-adapteria tai optimoi päivitys ennen suurempaa volyymia. Ei oikeassa Google-palvelussa testattua suorituskykylupausta.
 
 ## Testi ja rollback
 
