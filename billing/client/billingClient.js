@@ -264,13 +264,33 @@
       table('Invoices').push(inv); setRows(inv, rows);
       return { ok: true, data: invoiceResult(inv) };
     }
+    function validServiceDate(value) {
+      if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+      var d = new Date(value + 'T00:00:00Z');
+      return !isNaN(d) && d.toISOString().slice(0, 10) === value;
+    }
+    function serviceDateError(inv, allowBlank) {
+      if (inv.service_from == null && !inv.service_through && allowBlank) return '';
+      if (!validServiceDate(inv.service_from)) return 'Palvelu-/toimituspäivä on pakollinen ja sen on oltava kelvollinen päivämäärä';
+      if (inv.service_through != null && (!validServiceDate(inv.service_through) || inv.service_through < inv.service_from)) return 'Virheellinen palvelujakson loppupäivä';
+      return '';
+    }
     function invoicesUpdateDraft(params) {
       var p = params || {};
       var inv = must('Invoices', 'invoice_id', p.invoice_id);
       if (inv.state !== 'DRAFT') fail('CONFLICT', 'Vain luonnosta voi muokata');
       if (inv.version !== p.expected_version) fail('CONFLICT', 'Laskun versio tai tila muuttunut');
       var rows = p.rows == null ? rowsFor(inv.invoice_id) : buildRows(inv.invoice_id, p.rows);
-      if (p.patch && p.patch.due_date) inv.due_date = p.patch.due_date;
+      var patch = p.patch || {};
+      var proposed = Object.assign({}, inv);
+      ['due_date','service_from','service_through'].forEach(function (k) {
+        if (Object.prototype.hasOwnProperty.call(patch,k)) proposed[k] = patch[k];
+      });
+      var dateError = serviceDateError(proposed,true);
+      if (dateError) fail('VALIDATION',dateError);
+      if ((inv.kind === 'CREDIT' || rowsFor(inv.invoice_id).some(function(r){return r.subscription_id;})) &&
+          (p.rows != null || proposed.service_from !== inv.service_from || proposed.service_through !== inv.service_through)) fail('VALIDATION','Palvelujakso ja rivit ovat lukittu');
+      Object.assign(inv,proposed);
       inv.version++;
       setRows(inv, rows);
       return { ok: true, data: invoiceResult(inv) };
@@ -280,6 +300,8 @@
       var inv = must('Invoices', 'invoice_id', p.invoice_id);
       if (inv.version !== p.expected_version) fail('CONFLICT', 'Versio muuttunut');
       var validation = [];
+      var dateError=serviceDateError(inv,false);
+      if (inv.state==='DRAFT'&&dateError) validation.push({code:'VALIDATION',message:dateError});
       if (inv.state === 'DRAFT' && !rowsFor(inv.invoice_id).length) validation.push({ code: 'VALIDATION', message: 'Laskulla ei ole rivejä' });
       return { ok: true, data: { snapshot: invoiceResult(inv), totals: rowTotals(rowsFor(inv.invoice_id)), draft_label: inv.state === 'DRAFT' ? 'LUONNOS' : null, validation: validation } };
     }
@@ -288,6 +310,8 @@
       var inv = must('Invoices', 'invoice_id', p.invoice_id);
       if (inv.state !== 'DRAFT') fail('CONFLICT', 'Vain luonnon voi vahvistaa');
       if (inv.version !== p.expected_version) fail('CONFLICT', 'Versio muuttunut');
+      var dateError=serviceDateError(inv,false);
+      if (dateError) fail('VALIDATION',dateError);
       if (!rowsFor(inv.invoice_id).length) fail('VALIDATION', 'Laskulla ei ole rivejä');
       var seq = Number.isSafeInteger(setting('next_invoice_number')) ? setting('next_invoice_number') : 900001;
       var prefix = setting('invoice_prefix') || 'TEST-';

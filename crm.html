@@ -1501,7 +1501,7 @@
 // Nostetaan tätä joka kerta kun crm.html muuttuu — helpottaa sen
 // tarkistamista onko selaimessa uusin versio vai vanha välimuistiin
 // jäänyt kopio. Näkyy kirjautumisruudussa ja Asetuksissa.
-const BUILD_ID = '2026-12-28.3';
+const BUILD_ID = '2026-12-28.4';
 applyDashboardThemeAttr();
 document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('.build-marker-text').forEach(el => el.textContent = 'Versio: '+BUILD_ID);
@@ -6220,7 +6220,7 @@ function openModal(sid) {
   renderBillingInvoices(p);
   // Kesken ollut luonnos oli (jos oli) edellisen tilin — ei jätetä sitä
   // näkyviin väärän tilin alle tilinvaihdon jälkeen.
-  billingDraftRows=[]; billingDraftInvoice=null; billingDraftActive=false;
+  resetBillingDraft(false);
   renderBillingDraft();
   document.getElementById('modal-overlay').classList.remove('hidden');
 }
@@ -7911,10 +7911,11 @@ async function saveBillingProduct() {
   const yksikko=(document.getElementById('bp-yksikko')?.value||'kpl').trim();
   if (!nimi||!sku) { showToast('Nimi ja SKU ovat pakollisia','error'); return; }
   if (!Number.isFinite(hintaEur)||hintaEur<0) { showToast('Virheellinen hinta','error'); return; }
-  if (!Number.isFinite(alvPct)||alvPct<0||alvPct>100) { showToast('Virheellinen ALV-%','error'); return; }
+  const taxCode=alvPct===25.5?'FI_STANDARD':alvPct===13.5?'FI_TEST_REDUCED':null;
+  if (!taxCode) { showToast('Verokanta ei ole käytössä testilaskutuksessa','error'); return; }
   if (btn) { btn.disabled=true; btn.textContent='Tallennetaan…'; }
   try {
-    const res=await billingClient.call('products.save',{product:{sku,name:nimi,unit:yksikko,unit_net_cents:Math.round(hintaEur*100),vat_bps:Math.round(alvPct*100)}});
+    const res=await billingClient.call('products.save',{product:{sku,name:nimi,unit:yksikko,unit_net_cents:Math.round(hintaEur*100),vat_bps:Math.round(alvPct*100),tax_code:taxCode}});
     if (!res.ok) { showToast(`Tuotteen tallennus epäonnistui (${res.error.code}): ${res.error.message||''}`,'error'); return; }
     showToast('Tuote tallennettu ✓','success');
     await renderBillingProducts();
@@ -7959,6 +7960,34 @@ let billingDraftInvoice=null;
 // "juuri aloitettu, ei vielä yhtään riviä" on validi välitila jossa
 // rivinrakennuslomakkeen pitää silti näkyä, ei tyhjä paneeli.
 let billingDraftActive=false;
+let billingDraftDates={service_from:'',service_through:''};
+let billingDraftDirty=false, billingDraftBusy=false, billingDraftEpoch=0;
+function resetBillingDraft(active) {
+  billingDraftRows=[]; billingDraftInvoice=null; billingDraftActive=active;
+  billingDraftDates={service_from:'',service_through:''};
+  billingDraftDirty=false; billingDraftBusy=false; billingDraftEpoch++;
+}
+function billingDraftLocked() {
+  return billingDraftInvoice?.invoice.kind==='CREDIT'||!!billingDraftInvoice?.rows.some(r=>r.subscription_id);
+}
+function readBillingDraftDates() {
+  if (billingDraftLocked()) return;
+  for (const key of ['service_from','service_through']) {
+    const el=document.getElementById('bd-'+key);
+    if (el&&el.value!==billingDraftDates[key]) { billingDraftDates[key]=el.value; billingDraftDirty=true; }
+  }
+}
+function billingDraftDateError(message) {
+  const el=document.getElementById('bd-date-error'); if (el) el.textContent=message;
+}
+function billingDraftDatesValid() {
+  readBillingDraftDates();
+  if (billingDraftDates.service_through&&(!billingDraftDates.service_from||billingDraftDates.service_through<billingDraftDates.service_from)) {
+    billingDraftDateError('Loppupäivä ei voi olla ennen palvelupäivää.'); return false;
+  }
+  billingDraftDateError(''); return true;
+}
+function billingDraftContext(epoch,sid) { return currentId===sid&&billingDraftEpoch===epoch&&billingDraftActive; }
 function billingDraftRowTotalCents(r) {
   const base=Math.round(r.quantity_milli*r.unit_net_cents/1000);
   const net=Math.round(base*(10000-r.discount_bps)/10000);
@@ -7968,19 +7997,25 @@ function billingDraftRowTotalCents(r) {
 function renderBillingDraft() {
   const el=document.getElementById('billing-draft'); if (!el) return;
   if (!billingDraftActive) { el.innerHTML=''; return; }
+  const locked=billingDraftLocked();
   const productOptions=billingProductsCache.map(x=>`<option value="${esc(x.product_id)}">${esc(x.name)} (${fmtEur(x.unit_net_cents/100)})</option>`).join('');
   const rowsHtml=billingDraftRows.map((r,i)=>`<div class="dash-item">
       <div style="flex:1">${esc(r.description)} · ${(r.quantity_milli/1000).toLocaleString('fi-FI')} × ${fmtEur(r.unit_net_cents/100)} · ALV ${(r.vat_bps/100).toLocaleString('fi-FI')} %</div>
       <div style="font-weight:700">${fmtEur(billingDraftRowTotalCents(r)/100)}</div>
-      <button class="btn btn-ghost btn-sm" onclick="removeBillingDraftRow(${i})" title="Poista rivi">🗑️</button>
+      ${!locked&&billingDraftInvoice?.invoice.state!=='ISSUED'?`<button class="btn btn-ghost btn-sm" onclick="removeBillingDraftRow(${i})" title="Poista rivi">🗑️</button>`:''}
     </div>`).join('');
   const totalCents=billingDraftRows.reduce((a,r)=>a+billingDraftRowTotalCents(r),0);
   const isSaved=!!billingDraftInvoice;
   const isIssued=billingDraftInvoice?.invoice.state==='ISSUED';
   el.innerHTML=`
     <div class="cs-title">${isIssued?'Vahvistettu lasku':'Laskuluonnos'}${billingDraftInvoice?.invoice.invoice_number?' '+esc(billingDraftInvoice.invoice.invoice_number):''}</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+      <div class="form-group" style="margin:0"><label for="bd-service_from">Palvelu-/toimituspäivä *</label><input class="form-control" id="bd-service_from" type="date" value="${esc(billingDraftDates.service_from)}" ${locked||isIssued?'disabled':''} onchange="readBillingDraftDates()"></div>
+      <div class="form-group" style="margin:0"><label for="bd-service_through">Loppupäivä (valinnainen)</label><input class="form-control" id="bd-service_through" type="date" value="${esc(billingDraftDates.service_through)}" ${locked||isIssued?'disabled':''} onchange="readBillingDraftDates()"></div>
+    </div>
+    <div id="bd-date-error" role="status" style="font-size:11px;color:var(--red);margin-top:4px"></div>
     <div>${rowsHtml||'<div class="empty" style="padding:10px;font-size:12px">Ei rivejä vielä</div>'}</div>
-    ${!isIssued?`
+    ${!isIssued&&!locked?`
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;align-items:flex-end">
       <div class="form-group" style="margin:0"><label>Tuote</label><select class="form-control" id="bd-tuote" style="width:170px"><option value="">— vapaa rivi —</option>${productOptions}</select></div>
       <div class="form-group" style="margin:0"><label>Määrä</label><input class="form-control" id="bd-maara" type="text" inputmode="decimal" value="1" style="width:70px"></div>
@@ -7997,14 +8032,16 @@ function renderBillingDraft() {
     <div id="bd-preview"></div>`;
 }
 function startNewBillingDraft() {
-  billingDraftRows=[]; billingDraftInvoice=null; billingDraftActive=true;
+  resetBillingDraft(true);
   renderBillingDraft();
 }
 function cancelBillingDraft() {
-  billingDraftRows=[]; billingDraftInvoice=null; billingDraftActive=false;
+  resetBillingDraft(false);
   renderBillingDraft();
 }
 function addBillingDraftRow() {
+  if (billingDraftBusy||billingDraftLocked()) return;
+  readBillingDraftDates();
   const productId=document.getElementById('bd-tuote')?.value||'';
   const maara=parseFloat((document.getElementById('bd-maara')?.value||'').replace(',','.'));
   if (!Number.isFinite(maara)||maara<=0) { showToast('Virheellinen määrä','error'); return; }
@@ -8019,36 +8056,70 @@ function addBillingDraftRow() {
     if (!Number.isFinite(ahintaEur)||ahintaEur<0) { showToast('Virheellinen á-hinta','error'); return; }
     row={description:kuvaus,unit:'kpl',quantity_milli:Math.round(maara*1000),unit_net_cents:Math.round(ahintaEur*100),discount_bps:0,vat_bps:2550,tax_code:'FI_STANDARD'};
   }
-  billingDraftRows.push(row);
+  billingDraftRows.push(row); billingDraftDirty=true;
   renderBillingDraft();
 }
 function removeBillingDraftRow(i) {
-  billingDraftRows.splice(i,1);
+  if (billingDraftBusy||billingDraftLocked()) return;
+  readBillingDraftDates();
+  billingDraftRows.splice(i,1); billingDraftDirty=true;
   renderBillingDraft();
 }
 async function saveBillingDraft() {
-  if (!currentId) return;
+  if (!currentId||billingDraftBusy||!billingDraftActive) return;
   const btn=document.getElementById('bd-save-btn'); if (btn?.disabled) return;
   if (!billingDraftRows.length) { showToast('Lisää vähintään yksi rivi','error'); return; }
+  if (!billingDraftDatesValid()) return;
+  const epoch=billingDraftEpoch,sid=currentId,locked=billingDraftLocked();
+  const patch={service_from:billingDraftDates.service_from||null,service_through:billingDraftDates.service_through||null};
+  const rows=billingDraftRows.map(r=>({...r}));
+  billingDraftBusy=true;
+  for (const key of ['service_from','service_through']) { const el=document.getElementById('bd-'+key); if (el) el.disabled=true; }
   if (btn) { btn.disabled=true; btn.textContent='Tallennetaan…'; }
   try {
-    const rows=billingDraftRows.map(r=>({...r}));
-    const res=billingDraftInvoice
-      ? await billingClient.call('invoices.updateDraft',{invoice_id:billingDraftInvoice.invoice.invoice_id,expected_version:billingDraftInvoice.version,rows})
-      : await billingClient.call('invoices.createDraft',{account_id:currentId,currency:'EUR',rows});
-    if (!res.ok) { showToast(`Luonnoksen tallennus epäonnistui (${res.error.code}): ${res.error.message||''}`,'error'); return; }
-    billingDraftInvoice=res.data;
+    let res;
+    if (!billingDraftInvoice) {
+      res=await billingClient.call('invoices.createDraft',{account_id:sid,currency:'EUR',rows});
+      if (!billingDraftContext(epoch,sid)) return;
+      if (!res.ok) { showToast(`Luonnoksen tallennus epäonnistui (${res.error.code}): ${res.error.message||''}`,'error'); return; }
+      // Säilytä luodun luonnoksen tunnus heti. Päivämäärän päivityksen
+      // epäonnistuessa seuraava tallennus jatkaa samaa luonnosta.
+      billingDraftInvoice=res.data;
+      if (patch.service_from||patch.service_through) {
+        res=await billingClient.call('invoices.updateDraft',{invoice_id:billingDraftInvoice.invoice.invoice_id,expected_version:billingDraftInvoice.version,patch});
+        if (!billingDraftContext(epoch,sid)) return;
+      }
+    } else {
+      const params={invoice_id:billingDraftInvoice.invoice.invoice_id,expected_version:billingDraftInvoice.version};
+      if (!locked) Object.assign(params,{rows,patch});
+      res=await billingClient.call('invoices.updateDraft',params);
+      if (!billingDraftContext(epoch,sid)) return;
+    }
+    if (!res.ok) { billingDraftDirty=true; renderBillingDraft(); billingDraftDateError(res.error.message||res.error.code); showToast('Luonnos säilytetty. Tarkista tiedot ennen vahvistusta.','error'); return; }
+    billingDraftInvoice=res.data; billingDraftDirty=false;
     showToast('Luonnos tallennettu ✓','success');
     renderBillingDraft();
-    await renderBillingInvoices(allProspects.find(x=>x.spara_id===currentId));
-  } finally { if (btn) { btn.disabled=false; btn.textContent=billingDraftInvoice?'Päivitä luonnos':'Tallenna luonnos'; } }
+    if (!patch.service_from&&!locked) billingDraftDateError('Valitse palvelu-/toimituspäivä ennen vahvistamista.');
+    await renderBillingInvoices(allProspects.find(x=>x.spara_id===sid));
+  } finally {
+    if (billingDraftContext(epoch,sid)) {
+      billingDraftBusy=false;
+      for (const key of ['service_from','service_through']) { const el=document.getElementById('bd-'+key); if (el) el.disabled=locked; }
+      const activeButton=document.getElementById('bd-save-btn');
+      if (activeButton) { activeButton.disabled=false; activeButton.textContent=billingDraftInvoice?'Päivitä luonnos':'Tallenna luonnos'; }
+    }
+  }
 }
 async function previewBillingDraft() {
-  if (!billingDraftInvoice) return;
+  if (!billingDraftInvoice||billingDraftBusy) return;
+  readBillingDraftDates();
+  if (billingDraftDirty) { billingDraftDateError('Tallenna muutokset ensin.'); return; }
+  const epoch=billingDraftEpoch,sid=currentId;
   const btn=document.getElementById('bd-preview-btn'); if (btn?.disabled) return;
   if (btn) btn.disabled=true;
   try {
     const res=await billingClient.call('invoices.preview',{invoice_id:billingDraftInvoice.invoice.invoice_id,expected_version:billingDraftInvoice.version});
+    if (!billingDraftContext(epoch,sid)) return;
     const el=document.getElementById('bd-preview'); if (!el) return;
     if (!res.ok) { el.innerHTML=`<div class="empty" style="padding:10px;color:var(--red)">Esikatselu epäonnistui: ${esc(res.error.message||res.error.code)}</div>`; return; }
     const v=res.data.validation;
@@ -8057,24 +8128,33 @@ async function previewBillingDraft() {
   } finally { if (btn) btn.disabled=false; }
 }
 async function issueBillingDraft() {
-  if (!billingDraftInvoice) return;
+  if (!billingDraftInvoice||billingDraftBusy) return;
+  readBillingDraftDates();
+  if (!billingDraftDates.service_from) { billingDraftDateError('Palvelu-/toimituspäivä on pakollinen.'); return; }
+  if (billingDraftDirty) { billingDraftDateError('Tallenna muutokset ensin.'); return; }
+  const epoch=billingDraftEpoch,sid=currentId;
   if (!confirm('Vahvistetaanko luonnos laskuksi? Tätä ei voi perua — hyvitys tehdään tarvittaessa erikseen.')) return;
   const btn=document.getElementById('bd-issue-btn'); if (btn?.disabled) return;
+  billingDraftBusy=true;
   if (btn) { btn.disabled=true; btn.textContent='Vahvistetaan…'; }
   try {
     const res=await billingClient.call('invoices.issue',{invoice_id:billingDraftInvoice.invoice.invoice_id,expected_version:billingDraftInvoice.version});
+    if (!billingDraftContext(epoch,sid)) return;
     if (!res.ok) { showToast(`Vahvistus epäonnistui (${res.error.code}): ${res.error.message||''}`,'error'); return; }
     billingDraftInvoice=res.data;
     showToast(`Lasku ${res.data.invoice.invoice_number} vahvistettu ✓`,'success');
     renderBillingDraft();
     const p=allProspects.find(x=>x.spara_id===currentId);
     if (p) { await renderBillingInvoices(p); await renderBillingSummary(p); }
-  } finally { if (btn) { btn.disabled=false; btn.textContent='✓ Vahvista laskuksi'; } }
+  } finally { if (billingDraftContext(epoch,sid)) billingDraftBusy=false; if (btn) { btn.disabled=false; btn.textContent='✓ Vahvista laskuksi'; } }
 }
 async function openBillingDraft(invoiceId) {
+  const sid=currentId,epoch=++billingDraftEpoch;
   const res=await billingClient.call('invoices.get',{invoice_id:invoiceId});
+  if (currentId!==sid||billingDraftEpoch!==epoch) return;
   if (!res.ok) { showToast(`Laskun haku epäonnistui: ${res.error.message||res.error.code}`,'error'); return; }
-  billingDraftInvoice=res.data; billingDraftActive=true;
+  billingDraftInvoice=res.data; billingDraftActive=true; billingDraftBusy=false; billingDraftDirty=false;
+  billingDraftDates={service_from:res.data.invoice.service_from||'',service_through:res.data.invoice.service_through||''};
   billingDraftRows=res.data.rows.map(r=>({description:r.description,unit:r.unit,quantity_milli:r.quantity_milli,unit_net_cents:r.unit_net_cents,discount_bps:r.discount_bps,vat_bps:r.vat_bps,tax_code:r.tax_code,product_id:r.product_id}));
   renderBillingDraft();
   document.getElementById('billing-draft')?.scrollIntoView({behavior:'smooth',block:'nearest'});
@@ -12438,7 +12518,7 @@ async function saveGlobalTask() {
      yllä: tavallinen script pääsovelluksen jälkeen, ei iframeä/moduulia.
      billingClient on vasta mock-transportilla (ei real Apps Script -
      yhteyttä, ks. #203); crm.html kytkee mock-fixturen heti perään. -->
-<script src="billing/client/billingClient.js?v=2026-12-28.1"></script>
+<script src="billing/client/billingClient.js?v=2026-12-28.4"></script>
 <script src="billing/client/billing-dev-fixture.js?v=2026-12-28.1"></script>
 
 </body>

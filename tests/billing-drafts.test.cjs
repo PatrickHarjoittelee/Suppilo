@@ -101,6 +101,7 @@ test('luonnoksen koko kaari: luo → päivitä rivi → esikatsele → vahvista 
   // Päivitä rivi: 2 kpl sijaan
   const updated = await billingClient.call('invoices.updateDraft', {
     invoice_id: invoiceId, expected_version: created.data.version,
+    patch: {service_from:'2027-01-01'},
     rows: [{ product_id: product.product_id, quantity_milli: 2000 }]
   });
   assert.equal(updated.ok, true);

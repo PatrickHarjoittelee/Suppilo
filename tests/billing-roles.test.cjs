@@ -60,8 +60,10 @@ test('approver-rooli: saa vahvistaa valmiin luonnoksen (jonka editor loi)', asyn
   const create = await billingClient.call('invoices.createDraft', { account_id: 'ID99990001', currency: 'EUR', rows: [{ product_id: tables.Products[0].product_id, quantity_milli: 1000 }] });
   assert.equal(create.ok, true);
 
+  const ready=await billingClient.call('invoices.updateDraft',{invoice_id:create.data.invoice.invoice_id,expected_version:create.data.version,patch:{service_from:'2027-01-01'}});
+  assert.equal(ready.ok,true);
   billingClient.setActorRoles(['approver']);
-  const issue = await billingClient.call('invoices.issue', { invoice_id: create.data.invoice.invoice_id, expected_version: create.data.version });
+  const issue = await billingClient.call('invoices.issue', { invoice_id: ready.data.invoice.invoice_id, expected_version: ready.data.version });
   assert.equal(issue.ok, true, 'approver saa vahvistaa');
   assert.equal(issue.data.invoice.state, 'ISSUED');
 
