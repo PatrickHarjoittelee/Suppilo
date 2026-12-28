@@ -16,7 +16,7 @@ Tämä on erillinen, omistajalle rajattu kotimaan EUR/25,5 % PDF-laskutus. CRM-t
    - BILLING_PROD_INVOICE_PREFIX=SP- ja BILLING_PROD_NEXT_INVOICE_NUMBER=7300000001 (ehdotettu uusi erillinen sarja; tarkista ettei samaa numeerista viitesarjaa ole aiemmin käytetty)
    - BILLING_PROD_SERIES_CONFIRMED=true vasta omistajan tarkistuksen jälkeen
    - BILLING_PROD_SELLER_JSON: name, tax_id (Y-tunnus), vat_id, address, postal_code, city, country=FI, iban, bic; kaikki merkkijonoja. Tarkista tiedot omistajan oikeasta laskusta. Älä tallenna arvoja versionhallintaan.
-4. Suorita setupBillingProduction_ editorissa kerran. Uudelleenajo ei nollaa laskunumeroita. Varmista työkirja ja kansio yksityisiksi; omistajan tunnuksen täytyy täsmätä.
+4. Aseta BILLING_PROD_SETUP_ENABLED=true, suorita setupBillingProduction editorissa kerran ja varmista, että lippu palautuu false-arvoon. Uudelleenajo ei nollaa laskunumeroita. Varmista työkirja ja kansio yksityisiksi; omistajan tunnuksen täytyy täsmätä.
 5. Ota käyttöön Apps Script -verkkosovellus omistajana, vain omistajan Google-tilille (ei julkista käyttöä). Avaa /exec ja tarkista todellinen yhteys. Varmista selainympäristössä pysyvän palautustunnisteen ja Web Locks -kirjoitussuojaus. Tarkista luonnos ja esikatselu omistajan hyväksymällä aineistolla. Älä tee tekaistua tuotantolaskua; tarkista ensimmäinen oikea lasku ennen vahvistamista.
 6. Julkaisun jälkeen lisää todennettu /exec-linkki CRM:n yksityiseen laskutusnäkymään. Älä julkaise oikeaa asiakasdataa tai laskutusasetuksia repossa.
 
