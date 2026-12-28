@@ -18,11 +18,11 @@ const BillingDelivery_ = (() => {
   const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const eur=n=>{need(Number.isSafeInteger(n));const sign=n<0?'−':'';n=Math.abs(n);return sign+Math.floor(n/100)+','+String(n%100).padStart(2,'0')+' €';};
   const party=p=>[p?.name,p?.tax_id,p?.address,[p?.postal_code,p?.city].filter(Boolean).join(' '),p?.country].map(esc).join('<br>');
-  function html(s){
+  function html(s,mode='TEST'){
     const i=s.invoice,draft=i.state==='DRAFT';
     const rows=s.rows.map(r=>'<tr><td>'+esc(r.description)+'</td><td>'+esc(r.quantity_milli/1000)+' '+esc(r.unit)+'</td><td>'+eur(r.unit_net_cents)+'</td><td>'+esc(r.discount_bps/100)+' %</td><td>'+esc(r.vat_bps/100)+' %</td><td>'+eur(r.net_cents)+'</td><td>'+eur(r.gross_cents)+'</td></tr>').join('');
     const taxes=(i.tax_breakdown_json||[]).map(t=>'<tr><td>'+esc(t.vat_bps/100)+' %</td><td>'+eur(t.net_cents)+'</td><td>'+eur(t.vat_cents)+'</td></tr>').join('');
-    return '<!DOCTYPE html><html lang="fi"><head><meta charset="utf-8"><style>@page{size:A4;margin:16mm}body{font-family:Arial,sans-serif;color:#14243b;font-size:10pt}h1{font-size:22pt;margin-bottom:8px}table{width:100%;border-collapse:collapse;table-layout:auto}thead{display:table-header-group}tr{page-break-inside:avoid}th,td{text-align:left;padding:7px;border-bottom:1px solid #dfe4ea;overflow-wrap:anywhere}th{background:#edf1f6}section{margin:18px 0}.parties td{width:50%;vertical-align:top}.test{color:#982600;font-weight:bold}.total{font-weight:bold;font-size:14pt}</style></head><body><div class="test">TESTI – EI MAKSETTAVAKSI'+(draft?' – LUONNOS':'')+'</div><h1>'+ (i.kind==='CREDIT'?'Hyvityslasku':'Lasku')+'</h1><table class="parties"><tr><td><strong>Myyjä</strong><br>'+party(i.seller_snapshot_json)+'</td><td><strong>Ostaja</strong><br>'+party(i.buyer_snapshot_json)+'</td></tr></table><section>Laskunumero '+esc(i.invoice_number)+'<br>Laskupäivä '+esc(i.issue_date)+'<br>Eräpäivä '+esc(i.due_date)+'<br>Viite '+esc(i.reference)+'<br>Suoritus '+esc(i.service_from)+' '+esc(i.service_through)+'<br>Alkuperäinen lasku / tilaus '+esc(s.original_number||i.order_ref)+'</section><table><thead><tr><th>Selite</th><th>Määrä</th><th>Hinta</th><th>Ale</th><th>ALV</th><th>Netto</th><th>Brutto</th></tr></thead><tbody>'+rows+'</tbody></table><section><table><thead><tr><th>ALV</th><th>Veroton</th><th>Vero</th></tr></thead><tbody>'+taxes+'</tbody></table><p>Veroton '+eur(i.net_cents)+' | ALV '+eur(i.vat_cents)+'</p><p class="total">Yhteensä '+eur(i.gross_cents)+'</p></section></body></html>';
+    return '<!DOCTYPE html><html lang="fi"><head><meta charset="utf-8"><style>@page{size:A4;margin:16mm}body{font-family:Arial,sans-serif;color:#14243b;font-size:10pt}h1{font-size:22pt;margin-bottom:8px}table{width:100%;border-collapse:collapse;table-layout:auto}thead{display:table-header-group}tr{page-break-inside:avoid}th,td{text-align:left;padding:7px;border-bottom:1px solid #dfe4ea;overflow-wrap:anywhere}th{background:#edf1f6}section{margin:18px 0}.parties td{width:50%;vertical-align:top}.test{color:#982600;font-weight:bold}.total{font-weight:bold;font-size:14pt}</style></head><body><div class="test">'+(mode!=='PROD'?'TESTI – EI MAKSETTAVAKSI':draft?'LUONNOS – EI MAKSETTAVAKSI':'')+(draft&&mode!=='PROD'?' – LUONNOS':'')+'</div><h1>'+ (i.kind==='CREDIT'?'Hyvityslasku':'Lasku')+'</h1><table class="parties"><tr><td><strong>Myyjä</strong><br>'+party(i.seller_snapshot_json)+(mode==='PROD'?'<br>ALV-tunnus '+esc(i.seller_snapshot_json.vat_id):'')+'</td><td><strong>Ostaja</strong><br>'+party(i.buyer_snapshot_json)+'</td></tr></table><section>Laskunumero '+esc(i.invoice_number)+'<br>Laskupäivä '+esc(i.issue_date)+'<br>Eräpäivä '+esc(i.due_date)+'<br>Viite '+esc(i.reference)+'<br>Suoritus '+esc(i.service_from)+' '+esc(i.service_through)+'<br>Alkuperäinen lasku / tilaus '+esc(s.original_number||i.order_ref)+'</section><table><thead><tr><th>Selite</th><th>Määrä</th><th>Hinta</th><th>Ale</th><th>ALV</th><th>Netto</th><th>Brutto</th></tr></thead><tbody>'+rows+'</tbody></table><section><table><thead><tr><th>ALV</th><th>Veroton</th><th>Vero</th></tr></thead><tbody>'+taxes+'</tbody></table><p>Veroton '+eur(i.net_cents)+' | ALV '+eur(i.vat_cents)+'</p><p class="total">Yhteensä '+eur(i.gross_cents)+'</p>'+(mode==='PROD'?'<p><strong>Maksutiedot</strong><br>IBAN '+esc(i.seller_snapshot_json.iban)+'<br>BIC '+esc(i.seller_snapshot_json.bic)+'</p>':'')+'</section></body></html>';
   }
   function serve(req,e){
     const rid=req?.request_id??null;
@@ -32,7 +32,9 @@ const BillingDelivery_ = (() => {
       const p=req.params,actor=e.actor.toLowerCase(),hash=e.hash(canonical(p)),method=req.method;
       function context(){
         const t=e.load(),now=e.now(),settings=k=>t.Settings.find(x=>x.key===k)?.value_json;
-        if(settings('environment')!=='TEST'||settings('delivery_enabled')!==false)fail('CONFIG_MISMATCH','Vain TEST-simulaatio sallittu');
+        const prod=e.mode==='PROD';
+        if(settings('environment')!==(prod?'PROD':'TEST')||settings('delivery_enabled')!==false)fail('CONFIG_MISMATCH','Laskutusympäristö ei täsmää');
+        if(prod&&(e.owner!==actor||settings('manual_pdf_enabled')!==true||method==='dispatches.send'))fail('FORBIDDEN','Vain omistajan manuaalinen PDF-arkistointi');
         const d=method==='dispatches.get'?t.Dispatches.find(x=>x.dispatch_id===p.dispatch_id):null;
         const i=t.Invoices.find(x=>x.invoice_id===(d?.invoice_id||p.invoice_id));
         if(!i)fail('NOT_FOUND','Laskua ei löydy');
@@ -78,7 +80,7 @@ const BillingDelivery_ = (() => {
       let archive;
       try{
         archive=e.archive.find(rid);
-        if(!archive&&prepared.mayCreate)archive=e.archive.create(rid,html(prepared.snapshot));
+        if(!archive&&prepared.mayCreate)archive=e.archive.create(rid,html(prepared.snapshot,e.mode));
       }catch(_){fail('UNKNOWN_OUTCOME','Arkiston tilaa ei voitu varmistaa; käytä samaa pyyntötunnistetta');}
       if(!archive)fail('UNKNOWN_OUTCOME','Arkistovaraus vaatii tarkastuksen; ei automaattista uutta tiedostoa');
       const data=e.lock(()=>{
@@ -96,10 +98,13 @@ const BillingDelivery_ = (() => {
 })();
 function billingArchiveAdapter_(){
   const p=PropertiesService.getScriptProperties().getProperties();
-  if(p.BILLING_ENVIRONMENT!=='TEST'||p.BILLING_DELIVERY_ENABLED!=='false'||!p.BILLING_TEST_ARCHIVE_FOLDER_ID)billingFail_('CONFIG_MISMATCH','Erillinen testiarkisto puuttuu');
-  const folder=DriveApp.getFolderById(p.BILLING_TEST_ARCHIVE_FOLDER_ID);
-  if(folder.getName()!=='SUPPILO BILLING ARCHIVE TEST')billingFail_('CONFIG_MISMATCH','Väärä testiarkisto');
-  const name=rid=>'suppilo-TEST-'+rid+'.pdf';
+  const mode=p.BILLING_ENVIRONMENT;
+  const prod=mode==='PROD',id=prod?p.BILLING_PROD_ARCHIVE_FOLDER_ID:p.BILLING_TEST_ARCHIVE_FOLDER_ID;
+  if(!['TEST','PROD'].includes(mode)||p.BILLING_DELIVERY_ENABLED!=='false'||!id||(prod&&(p.BILLING_PROD_MANUAL_ENABLED!=='true'||!p.BILLING_PROD_OWNER||id===p.BILLING_TEST_ARCHIVE_FOLDER_ID)))billingFail_('CONFIG_MISMATCH','Erillinen laskutusarkisto puuttuu');
+  const folder=DriveApp.getFolderById(id);
+  if(folder.getName()!=='SUPPILO BILLING ARCHIVE '+mode)billingFail_('CONFIG_MISMATCH','Väärä laskutusarkisto');
+  if(prod)billingRequirePrivate_(folder,p.BILLING_PROD_OWNER.toLowerCase());
+  const name=rid=>'suppilo-'+mode+'-'+rid+'.pdf';
   const info=file=>({id:file.getId(),hash:Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,file.getBlob().getBytes()).map(x=>(x&255).toString(16).padStart(2,'0')).join('')});
   return {
     find(rid){const files=folder.getFilesByName(name(rid));if(!files.hasNext())return null;const f=files.next();if(files.hasNext())billingFail_('UNKNOWN_OUTCOME','Testiarkistossa on kaksi tiedostoa');return info(f);},

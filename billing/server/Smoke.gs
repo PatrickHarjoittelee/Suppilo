@@ -2,7 +2,7 @@
 // workbooks. Never installed as a trigger or called from google.script.run.
 function runBillingSmokeTest_(){
   const cfg=billingConfig_(),actor=Session.getActiveUser().getEmail().toLowerCase();
-  if(actor!==cfg.owner)billingFail_('FORBIDDEN','Vain testinomistaja');
+  if(cfg.mode!=='TEST'||actor!==cfg.owner)billingFail_('FORBIDDEN','Vain testinomistaja');
   setupBillingTest_();
   const env=billingEnvironment_(cfg,actor),props=PropertiesService.getScriptProperties(),key='BILLING_TEST_SMOKE_PLAN';
   const account='ID99990001',names=['product','contract','generate','prepare','issue','archive','simulate','payment','credit','creditIssue','export'];
@@ -86,10 +86,22 @@ function runBillingSmokeTest(){
 // deploy publicly; identity comes from the authenticated Google session.
 function doGet(){
   const cfg=billingConfig_(),actor=Session.getActiveUser().getEmail().toLowerCase();
-  if(!actor||actor!==cfg.owner)billingFail_('FORBIDDEN','Vain testinomistaja');
+  if(!actor||actor!==cfg.owner)billingFail_('FORBIDDEN','Vain omistaja');
+  if(cfg.mode==='PROD'){
+    if(PropertiesService.getScriptProperties().getProperty('BILLING_PROD_SETUP_ENABLED')==='true')billingFail_('CONFIG_MISMATCH','Tuotannon alustus käynnissä');
+    return HtmlService.createTemplateFromFile('SalesConsole').evaluate().setTitle('Suppilo – Myyntilaskut');
+  }
   if(PropertiesService.getScriptProperties().getProperty('BILLING_TEST_SMOKE_ENABLED')==='true')billingFail_('CONFIG_MISMATCH','Manuaalinen testiajo käynnissä');
   return HtmlService.createTemplateFromFile('SmokeConsole').evaluate().setTitle('Suppilo – TEST-laskutus');
 }
 function includeBillingClient_(){
   return HtmlService.createHtmlOutputFromFile('BillingClient').getContent();
+}
+
+// Editor-only one-shot permit, disabled before web deployment.
+function setupBillingProduction(){
+  const props=PropertiesService.getScriptProperties(),actor=Session.getActiveUser().getEmail(),owner=props.getProperty('BILLING_PROD_OWNER');
+  if(!actor||!owner||actor.toLowerCase()!==owner.toLowerCase()||props.getProperty('BILLING_ENVIRONMENT')!=='PROD')billingFail_('FORBIDDEN','Vain tuotannon omistaja');
+  if(props.getProperty('BILLING_PROD_SETUP_ENABLED')!=='true')billingFail_('CONFIG_MISMATCH','Manuaalista alustusta ei ole sallittu');
+  try{return setupBillingProduction_();}finally{props.setProperty('BILLING_PROD_SETUP_ENABLED','false');}
 }

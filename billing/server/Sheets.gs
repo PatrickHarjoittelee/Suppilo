@@ -1,15 +1,16 @@
-// Apps Script V8 + Advanced Sheets service. Only a separate TEST project is supported.
+// Apps Script V8 + Advanced Sheets service. Isolated TEST and owner-only PROD projects.
 function billingRpc(request) {
   try {
     const actor=Session.getActiveUser().getEmail();
     if(!actor)return billingError_('AUTH_REQUIRED','Kirjaudu Google-tilillä',request);
     const config=billingConfig_();
+    if(config.mode==='PROD'&&actor.toLowerCase()!==config.owner)return billingError_('FORBIDDEN','Vain omistaja',request);
     const env=billingEnvironment_(config,actor);
     if(BillingDelivery_.routes.includes(request?.method)){
       if(request.method==='pdf.archive')env.archive={find:id=>billingArchiveAdapter_().find(id),create:(id,html)=>billingArchiveAdapter_().create(id,html)};
       return BillingDelivery_.serve(request,env);
     }
-    if(BillingSubscriptions_.routes.includes(request?.method))return BillingSubscriptions_.serve(request,env);
+    if(BillingSubscriptions_.routes.includes(request?.method))return config.mode==='PROD'?billingError_('NOT_READY','Tuotannon automaatio ei ole käytössä',request):BillingSubscriptions_.serve(request,env);
     return BillingCore_.serve(request,env);
   }catch(e){return billingError_(e.billingCode||'INTERNAL',e.billingCode?e.message:'Laskutuspalvelun virhe',request);}
 }
@@ -17,14 +18,32 @@ function billingError_(code,message,request){
   return {ok:false,error:{code,message,field_errors:[],retryable:false},request_id:request?.request_id??null,api_version:1};
 }
 function billingFail_(code,message,retryable=false){throw Object.assign(new Error(message),{billingCode:code,retryable});}
+function billingRequirePrivate_(file,owner){
+  if(file.getOwner()?.getEmail().toLowerCase()!==owner||file.getSharingAccess()!==DriveApp.Access.PRIVATE||file.getEditors().some(u=>u.getEmail().toLowerCase()!==owner)||file.getViewers().some(u=>u.getEmail().toLowerCase()!==owner))billingFail_('CONFIG_MISMATCH','Tuotannon laskutusarkiston ja työkirjan on oltava omistajan yksityisiä');
+}
+function billingProductionConfig_(p){
+  const billing=p.BILLING_PROD_SHEET_ID,crm=p.CRM_PRODUCTION_SHEET_ID,owner=(p.BILLING_PROD_OWNER||'').toLowerCase();
+  if(p.BILLING_PROD_MANUAL_ENABLED!=='true'||p.BILLING_PROD_TEST_VERIFIED!=='true'||p.BILLING_DELIVERY_ENABLED!=='false'||!billing||!crm||!owner||billing===crm||[billing,crm].some(id=>[p.BILLING_TEST_SHEET_ID,p.BILLING_TEST_CRM_ID].includes(id)))billingFail_('CONFIG_MISMATCH','Tuotannon erilliset tiedostot ja varmennettu testiketju vaaditaan');
+  if(Session.getActiveUser().getEmail().toLowerCase()!==owner)billingFail_('FORBIDDEN','Vain tuotannon omistaja');
+  const bm=Sheets.Spreadsheets.get(billing,{fields:'spreadsheetId,properties(title),sheets(properties(sheetId,title,gridProperties))'}),cm=Sheets.Spreadsheets.get(crm,{fields:'spreadsheetId,properties(title)'});
+  if(bm.properties.title!=='SUPPILO BILLING PROD'||!p.BILLING_PROD_CRM_TITLE||cm.properties.title!==p.BILLING_PROD_CRM_TITLE||cm.properties.title==='SUPPILO CRM SYNTHETIC TEST')billingFail_('CONFIG_MISMATCH','Tuotannon tiedostojen nimi ei täsmää');
+  billingRequirePrivate_(DriveApp.getFileById(billing),owner);
+  if(!p.BILLING_PROD_ARCHIVE_FOLDER_ID||p.BILLING_PROD_ARCHIVE_FOLDER_ID===p.BILLING_TEST_ARCHIVE_FOLDER_ID)billingFail_('CONFIG_MISMATCH','Erillinen tuotantoarkisto vaaditaan');
+  const folder=DriveApp.getFolderById(p.BILLING_PROD_ARCHIVE_FOLDER_ID);
+  if(folder.getName()!=='SUPPILO BILLING ARCHIVE PROD')billingFail_('CONFIG_MISMATCH','Arkiston nimi ei täsmää');
+  billingRequirePrivate_(folder,owner);
+  return {billing,crm,bm,owner,mode:'PROD'};
+}
 function billingConfig_(){
-  const p=PropertiesService.getScriptProperties().getProperties(), billing=p.BILLING_TEST_SHEET_ID, crm=p.BILLING_TEST_CRM_ID, prod=p.CRM_PRODUCTION_SHEET_ID;
+  const p=PropertiesService.getScriptProperties().getProperties();
+  if(p.BILLING_ENVIRONMENT==='PROD')return billingProductionConfig_(p);
+  const billing=p.BILLING_TEST_SHEET_ID, crm=p.BILLING_TEST_CRM_ID, prod=p.CRM_PRODUCTION_SHEET_ID;
   if(p.BILLING_ENVIRONMENT!=='TEST'||p.BILLING_DELIVERY_ENABLED!=='false'||!billing||!crm||!prod||new Set([billing,crm,prod]).size!==3||!p.BILLING_TEST_OWNER)
     billingFail_('CONFIG_MISMATCH','Testin työkirjat, omistaja ja tuotantovertailu on määriteltävä erikseen');
   const get=id=>Sheets.Spreadsheets.get(id,{fields:'spreadsheetId,properties(title),sheets(properties(sheetId,title,gridProperties))'});
   const bm=get(billing),cm=get(crm);
   if(bm.properties.title!=='SUPPILO BILLING TEST'||cm.properties.title!=='SUPPILO CRM SYNTHETIC TEST')billingFail_('CONFIG_MISMATCH','Testitiedostojen nimet eivät täsmää');
-  return {billing,crm,bm,owner:p.BILLING_TEST_OWNER.toLowerCase()};
+  return {billing,crm,bm,owner:p.BILLING_TEST_OWNER.toLowerCase(),mode:'TEST'};
 }
 function billingHash_(s){return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,s,Utilities.Charset.UTF_8).map(x=>(x&255).toString(16).padStart(2,'0')).join('');}
 function billingLock_(work){
@@ -63,8 +82,8 @@ function billingEnvironment_(cfg,actor){
     }catch(e){billingFail_('UNKNOWN_OUTCOME','Tallennusta ei voitu varmistaa');}
   }
   const lookup=()=>crm||(crm=billingCrmRead_(cfg.crm));
-  return {actor,lock:billingLock_,load,commit,uuid:()=>Utilities.getUuid(),hash:billingHash_,now:()=>new Date().toISOString(),today:()=>Utilities.formatDate(new Date(),'Europe/Helsinki','yyyy-MM-dd'),
-    crm:{getCrmAccount:id=>lookup().getCrmAccount(id),getCrmContact:(a,c)=>lookup().getCrmContact(a,c),getCrmDeal:(a,d)=>lookup().getCrmDeal(a,d)}};
+  return {actor,mode:cfg.mode,owner:cfg.owner,lock:billingLock_,load,commit,uuid:()=>Utilities.getUuid(),hash:billingHash_,now:()=>new Date().toISOString(),today:()=>Utilities.formatDate(new Date(),'Europe/Helsinki','yyyy-MM-dd'),
+    crm:{searchAccounts:q=>lookup().searchAccounts(q),getCrmAccount:id=>lookup().getCrmAccount(id),getCrmContact:(a,c)=>lookup().getCrmContact(a,c),getCrmDeal:(a,d)=>lookup().getCrmDeal(a,d)}};
 }
 function billingCell_(k,value){
   if(value==null)return {};
@@ -120,6 +139,10 @@ function billingCrmRead_(id){
   const state=id=>one(v[1].filter(r=>pos(r,0)===id));
   const parse=(s,fallback)=>{try{return s?JSON.parse(s):fallback;}catch(e){billingFail_('VALIDATION','CRM-tilan tiedot eivät ole kelvollisia');}};
   return {
+    searchAccounts(query){
+      const q=query.toLowerCase();
+      return v[0].filter(r=>[pos(r,0),pos(r,1),pos(r,4),pos(r,5),pos(r,8)].some(x=>x.toLowerCase().includes(q))).slice(0,20).map(r=>this.getCrmAccount(pos(r,0))).filter(Boolean).map(a=>({account_id:a.spara_id,name:a.juridinen_yhtio||a.yritys_nimi,tax_id:a.y_tunnus}));
+    },
     getCrmAccount(id){
       if(!/^ID.+$|^T\d+$/.test(id))return null;
       const r=one(v[0].filter(x=>pos(x,0)===id));if(!r)return null;
@@ -134,14 +157,32 @@ function billingCrmRead_(id){
 // Run manually as the configured TEST owner. Never callable from google.script.run.
 function setupBillingTest_(){
   const cfg=billingConfig_(),actor=Session.getActiveUser().getEmail().toLowerCase();
-  if(actor!==cfg.owner)billingFail_('FORBIDDEN','Vain testinomistaja voi alustaa');
+  if(cfg.mode!=='TEST'||actor!==cfg.owner)billingFail_('FORBIDDEN','Vain testinomistaja voi alustaa');
+  const settings={environment:'TEST',delivery_enabled:false,next_invoice_number:900001,invoice_prefix:'TEST-',payment_term_days:14,allowed_tax_rates:{FI_STANDARD:2550,FI_TEST_REDUCED:1350},seller:{name:'Synteettinen Myyjä Oy',tax_id:'TEST-ONLY',address:'Testikatu 2',postal_code:'00000',city:'Testikaupunki',country:'FI'}};
+  return setupBillingWorkbook_(cfg,actor,settings);
+}
+// Run once in a separate owner-only project, after the real TEST smoke check.
+// Existing settings/sequence are never reset by rerunning setup.
+function setupBillingProduction_(){
+  const cfg=billingConfig_(),actor=Session.getActiveUser().getEmail().toLowerCase();
+  if(cfg.mode!=='PROD'||actor!==cfg.owner)billingFail_('FORBIDDEN','Vain tuotannon omistaja voi alustaa');
+  const p=PropertiesService.getScriptProperties().getProperties();
+  const next=Number(p.BILLING_PROD_NEXT_INVOICE_NUMBER),prefix=p.BILLING_PROD_INVOICE_PREFIX;
+  if(p.BILLING_PROD_SERIES_CONFIRMED!=='true'||!Number.isSafeInteger(next)||next<100||next>999999999999999||!/^SP-[A-Z0-9]{0,8}$/.test(prefix||''))billingFail_('CONFIG_MISMATCH','Omistajan vahvistama uusi numerosarja vaaditaan');
+  let seller;try{seller=JSON.parse(p.BILLING_PROD_SELLER_JSON);}catch(e){billingFail_('CONFIG_MISMATCH','Myyjän tiedot puuttuvat');}
+  const keys=['name','tax_id','vat_id','address','postal_code','city','country','iban','bic'];
+  if(!seller||keys.some(k=>typeof seller[k]!=='string'||!seller[k].trim())||seller.country!=='FI')billingFail_('CONFIG_MISMATCH','Myyjän tiedot puutteelliset');
+  const settings={environment:'PROD',manual_pdf_enabled:true,delivery_enabled:false,next_invoice_number:next,invoice_prefix:prefix,payment_term_days:14,allowed_tax_rates:{FI_STANDARD:2550},seller};
+  return setupBillingWorkbook_(cfg,actor,settings);
+}
+function setupBillingWorkbook_(cfg,actor,settings){
   billingLock_(()=>{
     const metadata=Sheets.Spreadsheets.get(cfg.billing,{fields:'sheets(properties(sheetId,title,gridProperties))'}).sheets.map(s=>s.properties);
     const names=Object.keys(BILLING_SCHEMA_.tables),existing=names.filter(name=>metadata.some(s=>s.title===name));
-    if(existing.length===names.length){billingReadTables_(cfg.billing,metadata);return;}
+    if(existing.length===names.length){const tables=billingReadTables_(cfg.billing,metadata);if(tables.Settings.find(x=>x.key==='environment')?.value_json!==settings.environment)billingFail_('CONFIG_MISMATCH','Työkirjan ympäristö ei täsmää');return;}
     if(existing.length)billingFail_('CONFIG_MISMATCH','Osittainen skeema: tarkista manuaalisesti');
     let next=Math.max(0,...metadata.map(s=>s.sheetId))+1;const requests=[];
-    const settings={environment:'TEST',delivery_enabled:false,next_invoice_number:900001,invoice_prefix:'TEST-',payment_term_days:14,allowed_tax_rates:{FI_STANDARD:2550,FI_TEST_REDUCED:1350},seller:{name:'Synteettinen Myyjä Oy',tax_id:'TEST-ONLY',address:'Testikatu 2',postal_code:'00000',city:'Testikaupunki',country:'FI'}};
+
     const stamp=new Date().toISOString(),seed={Settings:Object.entries(settings).map(([key,value_json])=>({key,value_json,version:1,updated_at:stamp,updated_by:actor})),BillingAccess:['viewer','editor','approver','accountant','admin'].map(role=>({access_id:Utilities.getUuid(),identity:actor,role,scope_json:{all_accounts:true},status:'ACTIVE',version:1,updated_at:stamp,updated_by:actor}))};
     for(const name of names){
       const def=BILLING_SCHEMA_.tables[name],sheetId=next++;
@@ -155,7 +196,7 @@ function setupBillingTest_(){
 // Disabled by default. Only the TEST owner may install the time-based trigger.
 function runBillingDueTest_(){
   const cfg=billingConfig_(),actor=Session.getEffectiveUser().getEmail();
-  if(!actor||actor.toLowerCase()!==cfg.owner)billingFail_('FORBIDDEN','Vain testinomistaja');
+  if(cfg.mode!=='TEST'||!actor||actor.toLowerCase()!==cfg.owner)billingFail_('FORBIDDEN','Vain testinomistaja');
   const props=PropertiesService.getScriptProperties();
   if(props.getProperty('BILLING_TEST_RECURRING_ENABLED')!=='true')billingFail_('CONFIG_MISMATCH','Testiajo ei ole käytössä');
   const lock=LockService.getUserLock();if(!lock.tryLock(15000))billingFail_('LOCK_TIMEOUT','Testiajo on jo kesken',true);
@@ -174,7 +215,7 @@ function runBillingDueTest_(){
 }
 function installBillingTestDueTrigger_(){
   const cfg=billingConfig_(),actor=Session.getActiveUser().getEmail();
-  if(!actor||actor.toLowerCase()!==cfg.owner)billingFail_('FORBIDDEN','Vain testinomistaja');
+  if(cfg.mode!=='TEST'||!actor||actor.toLowerCase()!==cfg.owner)billingFail_('FORBIDDEN','Vain testinomistaja');
   if(PropertiesService.getScriptProperties().getProperty('BILLING_TEST_RECURRING_ENABLED')!=='true')billingFail_('CONFIG_MISMATCH','Testiajo ei ole käytössä');
   billingLock_(()=>{
     if(!ScriptApp.getProjectTriggers().some(t=>t.getHandlerFunction()==='runBillingDueTest_'))
@@ -183,6 +224,6 @@ function installBillingTestDueTrigger_(){
 }
 function removeBillingTestDueTrigger_(){
   const cfg=billingConfig_(),actor=Session.getActiveUser().getEmail();
-  if(!actor||actor.toLowerCase()!==cfg.owner)billingFail_('FORBIDDEN','Vain testinomistaja');
+  if(cfg.mode!=='TEST'||!actor||actor.toLowerCase()!==cfg.owner)billingFail_('FORBIDDEN','Vain testinomistaja');
   billingLock_(()=>{for(const t of ScriptApp.getProjectTriggers())if(t.getHandlerFunction()==='runBillingDueTest_')ScriptApp.deleteTrigger(t);});
 }
