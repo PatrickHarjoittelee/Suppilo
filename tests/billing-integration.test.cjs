@@ -77,7 +77,7 @@ function setup(){
     DriveApp:{getFolderById:id=>{assert.equal(id,'TEST-ARCHIVE');return mockFolder;}},
     GmailApp:{sendEmail:()=>assert.fail('no real mail')},MailApp:{sendEmail:()=>assert.fail('no real mail')}
   });
-  const api=vm.runInContext(script+'\n;({rpc:billingRpc,setup:setupBillingTest_,read:billingReadTables_,smoke:runBillingSmokeTest_})',context);
+  const api=vm.runInContext(script+'\n;({rpc:billingRpc,setup:setupBillingTest_,read:billingReadTables_,smoke:runBillingSmokeTest_,manualSmoke:runBillingSmokeTest})',context);
   function rpc(method,params,request_id=crypto.randomUUID()){return clone(api.rpc({method,params,request_id,api_version:1}));}
   function ok(...args){const r=rpc(...args);assert.equal(r.ok,true,JSON.stringify(r));return r.data;}
   function tables(){return clone(api.read('BILL-TEST',metadata('BILL-TEST').sheets.map(s=>s.properties)));}
@@ -336,4 +336,11 @@ test('#203 owner-only manual Google rehearsal runs exact production source again
   assert.equal(s.tables().Invoices.length,2);assert.equal(s.tables().Payments.length,1);assert.equal(s.archives,1);
   assert.equal(s.tables().Dispatches.filter(d=>d.state==='SIMULATED').length,1);
   assert.deepEqual(s.books.get('CRM-TEST').sheets,s.crmBefore);
+});
+
+test('#203 editor-visible one-shot smoke wrapper requires explicit owner TEST arming and disables itself',()=>{
+  const s=setup();assert.throws(()=>s.api.manualSmoke(),/Manuaalista testiajoa ei ole sallittu/);assert.equal(s.writes,0);
+  s.props.BILLING_TEST_SMOKE_ENABLED='true';s.actor(viewer);assert.throws(()=>s.api.manualSmoke(),/Vain testinomistaja/);assert.equal(s.writes,0);
+  s.actor(owner);assert.equal(s.api.manualSmoke().balance_cents,5000);assert.equal(s.props.BILLING_TEST_SMOKE_ENABLED,'false');
+  assert.throws(()=>s.api.manualSmoke(),/Manuaalista testiajoa ei ole sallittu/);
 });
