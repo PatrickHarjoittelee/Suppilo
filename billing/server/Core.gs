@@ -11,13 +11,20 @@ const BillingCore_ = (() => {
   const safe = x => { require(Number.isSafeInteger(x),'Rahamäärä ylittää rajan'); return x; };
   const date = x => { require(typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)); const d=new Date(x+'T00:00:00Z'); require(!isNaN(d)&&d.toISOString().slice(0,10)===x);return x; };
   const addDays = (x,n) => { const d=new Date(date(x)+'T00:00:00Z'); d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10); };
-  const rounded = (x,y) => safe(Number((2n*x+y)/(2n*y)));
+  // Apps Script's editor rejects BigInt literals. Divide the first operand
+  // before multiplication, so products stay exactly in the safe integer
+  // range even when the undivided a*b would exceed it. Nonnegative inputs.
+  const roundedProduct=(a,b,d)=>{
+    require(Number.isSafeInteger(a)&&a>=0&&Number.isSafeInteger(b)&&b>=0&&Number.isSafeInteger(d)&&d>0);
+    const whole=safe(Math.floor(a/d)*b),rest=safe((a%d)*b);
+    return safe(whole+Math.floor(safe(rest+Math.floor(d/2))/d));
+  };
   const reference = base => { require(/^\d{3,19}$/.test(base)&&/^\d*[1-9]\d*$/.test(base)); const sum=[...base].reverse().reduce((a,d,i)=>a+Number(d)*[7,3,1][i%3],0);return base+((10-sum%10)%10); };
   const sum = (rs,k) => rs.reduce((a,r)=>safe(a+r[k]),0);
   const money = (r,sign=1) => {
     const q=integer(r.quantity_milli,1),p=integer(r.unit_net_cents),d=integer(r.discount_bps??0,0,10000),v=integer(r.vat_bps,0,10000);
-    const base=rounded(BigInt(q)*BigInt(p),1000n),net=rounded(BigInt(base)*BigInt(10000-d),10000n);
-    const vat=rounded(BigInt(net)*BigInt(v),10000n);
+    const base=roundedProduct(q,p,1000),net=roundedProduct(base,10000-d,10000);
+    const vat=roundedProduct(net,v,10000);
     return {net_cents:sign*net,vat_cents:sign*vat,gross_cents:safe(sign*(net+vat))};
   };
   const totals = rows => {
@@ -181,7 +188,7 @@ const BillingCore_ = (() => {
       const active=(x)=>x.status==='ACTIVE'&&x.start_on<=as&&(!x.end_on||x.end_on>=as);
       const subs=t.Subscriptions.filter(s=>active(s)&&(!s.resumed_on||s.resumed_on<=as)&&contracts.some(c=>c.contract_id===s.contract_id&&active(c)));
       let mrr=0,arr=0;
-      for(const s of subs){const net=money(s).net_cents;mrr=safe(mrr+(s.cadence==='ANNUAL'?rounded(BigInt(net),12n):net));arr=safe(arr+(s.cadence==='ANNUAL'?net:safe(net*12)));}
+      for(const s of subs){const net=money(s).net_cents;mrr=safe(mrr+(s.cadence==='ANNUAL'?roundedProduct(net,1,12):net));arr=safe(arr+(s.cadence==='ANNUAL'?net:safe(net*12)));}
       return {as_of:as,invoiced_net_cents:sum(issued,'net_cents'),invoiced_gross_cents:sum(issued,'gross_cents'),
         open_cents:open,overdue_cents:overdue,disputed_cents:disputed,credit_balance_cents:credit,
         year_net_cents:sum(issued.filter(i=>i.issue_date?.slice(0,4)===as.slice(0,4)),'net_cents'),

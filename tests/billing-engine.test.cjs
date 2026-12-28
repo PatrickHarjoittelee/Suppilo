@@ -101,3 +101,24 @@ test('production or overlapping test config refused before reading workbook',()=
  ctx.Sheets={Spreadsheets:{get:()=>{throw Error('must not read')}}};
  assert.throws(()=>api.config(),/Testin työkirjat/);
 });
+
+test('Apps Script compatible exact safe-integer money matches BigInt oracle at boundaries',()=>{
+ const oracle=(q,p,d,v)=>{
+   const round=(n,den)=>(2n*n+den)/(2n*den);
+   const base=round(BigInt(q)*BigInt(p),1000n);
+   const net=round(base*BigInt(10000-d),10000n),tax=round(net*BigInt(v),10000n);
+   return {net_cents:Number(net),vat_cents:Number(tax),gross_cents:Number(net+tax)};
+ };
+ const cases=[[1000000000,1000000000,0,10000],[999999999,999999999,4321,2550],[1,1,0,2550],[500,1,0,10000],[1500,1,2500,2550],[999999999,1000000000,9999,1350]];
+ let x=123456789;
+ const rand=()=>{x=(Math.imul(x,1664525)+1013904223)>>>0;return x;};
+ for(let i=0;i<2000;i++)cases.push([1+rand()%1000000000,rand()%1000000001,rand()%10001,rand()%10001]);
+ for(const [q,p,d,v] of cases){
+   const row={...line,quantity_milli:q,unit_net_cents:p,discount_bps:d,vat_bps:v};
+   const actual=clone(api.core.money(row)),expected=oracle(q,p,d,v);
+   assert.deepEqual(actual,expected);
+   assert.deepEqual(clone(api.core.money(row,-1)),Object.fromEntries(Object.entries(expected).map(([k,n])=>[k,-n||0])));
+ }
+ const server=fs.readFileSync(path.join(root,'billing/server/Core.gs'),'utf8');
+ assert.doesNotMatch(server,/\b\d+n\b|\bBigInt\(/);
+});
