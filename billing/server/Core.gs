@@ -29,7 +29,7 @@ const BillingCore_ = (() => {
     'invoices.list':['viewer','editor','approver','accountant'],'invoices.get':['viewer','editor','approver','accountant'],
     'invoices.preview':['viewer','editor','approver'],'invoices.createDraft':['editor'],'invoices.updateDraft':['editor'],
     'invoices.issue':['approver'],'invoices.creditDraft':['approver'],'invoices.abandonDraft':['editor','approver'],
-    'invoices.setDispute':['approver']
+    'invoices.setDispute':['approver'], 'pdf.archive':['approver'], 'dispatches.send':['approver'], 'dispatches.get':['viewer','approver']
   };
   function serve(request,env) {
     const rid=request?.request_id??null;
@@ -58,7 +58,7 @@ const BillingCore_ = (() => {
       if(method.startsWith('invoices.'))return must('Invoices',params.invoice_id).account_id;
       return null;
     };
-    const opAccess=op=>{if(op.actor_id!==actor)err('FORBIDDEN','Ei operaation oikeutta');const inv=get('Invoices',op.entity_id);permit(op.method,inv?.account_id??null);};
+    const opAccess=op=>{if(op.actor_id!==actor)err('FORBIDDEN','Ei operaation oikeutta');const dispatch=get('Dispatches',op.entity_id);const inv=get('Invoices',dispatch?.invoice_id||op.entity_id);permit(op.method,inv?.account_id??null);};
     if(m==='operations.get'){const op=must('Operations',p.request_id);opAccess(op);return {request_id:op.request_id,state:op.state, result:op.state==='COMMITTED'?op.result_json:null};}
     if(!roles[m])err('NOT_READY','Toiminto ei ole vielä käytössä');
     if(!grants.some(g=>roles[m].includes(g.role)))err('FORBIDDEN','Ei laskutusoikeutta');
