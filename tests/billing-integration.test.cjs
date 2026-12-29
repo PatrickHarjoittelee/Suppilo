@@ -29,12 +29,12 @@ function fakeCrm(){
 // Runs the actual GAS adapter and RPC in a VM. These fakes deliberately do not
 // expose network, real credentials or any production workbook contents.
 function setup(){
-  let actor=owner, now=day, held=false, writes=0, failAt=Infinity, failAfter=false, archives=0;
+  let actor=owner, now=day, held=false, writes=0, failAt=Infinity, failAfter=false, archives=0, quotaArmed=false, quotaExhausted=false;
   let props={BILLING_ENVIRONMENT:'TEST',BILLING_DELIVERY_ENABLED:'false',BILLING_TEST_SHEET_ID:'BILL-TEST',BILLING_TEST_CRM_ID:'CRM-TEST',CRM_PRODUCTION_SHEET_ID:'PROD-NEVER-OPEN',BILLING_TEST_OWNER:owner,BILLING_TEST_ARCHIVE_FOLDER_ID:'TEST-ARCHIVE'};
   const originals=fakeCrm();
   const books=new Map([['BILL-TEST',{title:'SUPPILO BILLING TEST',sheets:[makeSheet('Sheet1',1)]}],['CRM-TEST',{title:'SUPPILO CRM SYNTHETIC TEST',sheets:originals}]]);
   const reads=[], mutations=[], files=new Map();
-  function book(id){reads.push(id);assert.notEqual(id,'PROD-NEVER-OPEN','production ID must never be opened');assert.ok(books.has(id),'only synthetic workbooks exist');return books.get(id);}
+  function book(id){reads.push(id);if(quotaExhausted)throw Error('Quota exceeded for Sheets read requests per minute per user');assert.notEqual(id,'PROD-NEVER-OPEN','production ID must never be opened');assert.ok(books.has(id),'only synthetic workbooks exist');return books.get(id);}
   function metadata(id){const b=book(id);return {spreadsheetId:id,properties:{title:b.title},sheets:b.sheets.map(({rows,...properties})=>({properties:clone(properties)}))};}
   function values(id,query){const b=book(id),name=query.match(/^'([^']+)'/)?.[1]||query.split('!')[0];const s=b.sheets.find(x=>x.title===name);assert.ok(s,'missing sheet '+name);return {range:query,values:matrixRows(s.rows)};}
   function batch(data,id){
@@ -54,6 +54,7 @@ function setup(){
       }else throw Error('Unsupported mock request '+Object.keys(req));
     }
     books.set(id,proposed);mutations.push(id);
+    if(quotaArmed&&proposed.sheets.find(x=>x.title==='JournalEntries')?.rows.length===4){quotaArmed=false;quotaExhausted=true;}
     if(writes===failAt&&failAfter)throw Error('emulated response lost after atomic commit');
     return {replies:[]};
   }
@@ -77,13 +78,13 @@ function setup(){
     DriveApp:{getFolderById:id=>{assert.equal(id,'TEST-ARCHIVE');return mockFolder;}},
     GmailApp:{sendEmail:()=>assert.fail('no real mail')},MailApp:{sendEmail:()=>assert.fail('no real mail')}
   });
-  const api=vm.runInContext(script+'\n;({rpc:billingRpc,setup:setupBillingTest_,read:billingReadTables_,smoke:runBillingSmokeTest_,manualSmoke:runBillingSmokeTest,journalSetup:setupBillingJournalTest,journalSmoke:runBillingJournalSmokeTest})',context);
+  const api=vm.runInContext(script+'\n;({rpc:billingRpc,setup:setupBillingTest_,read:billingReadTables_,smoke:runBillingSmokeTest_,manualSmoke:runBillingSmokeTest,journalSetup:setupBillingJournalTest,journalSmoke:runBillingJournalSmokeTest,journalRecovery:recoverBillingJournalSmokeTest})',context);
   function rpc(method,params,request_id=crypto.randomUUID()){return clone(api.rpc({method,params,request_id,api_version:1}));}
   function ok(...args){const r=rpc(...args);assert.equal(r.ok,true,JSON.stringify(r));return r.data;}
   function tables(){return clone(api.read('BILL-TEST',metadata('BILL-TEST').sheets.map(s=>s.properties)));}
   function snapshot(){return clone(book('BILL-TEST'));}
   function restore(s){books.set('BILL-TEST',clone(s));}
-  return {api,rpc,ok,tables,snapshot,restore,books,reads,mutations,get writes(){return writes;},get archives(){return archives;},files,actor:v=>actor=v,day:v=>now=v,props,hold:()=>held=true,release:()=>held=false,fail:(offset,after)=>{failAt=writes+offset;failAfter=after;},crmBefore:clone(originals)};
+  return {api,rpc,ok,tables,snapshot,restore,books,reads,mutations,get writes(){return writes;},get archives(){return archives;},files,actor:v=>actor=v,day:v=>now=v,props,hold:()=>held=true,release:()=>held=false,fail:(offset,after)=>{failAt=writes+offset;failAfter=after;},quotaAfterJournal:()=>quotaArmed=true,resetQuota:()=>quotaExhausted=false,crmBefore:clone(originals)};
 }
 const line={description:'Testikuukausi Ääkköset <b>',unit:'kk',quantity_milli:1000,unit_net_cents:7968,discount_bps:0,vat_bps:2550,tax_code:'FI_STANDARD'};
 function setupDraft(s){
@@ -381,4 +382,41 @@ test('#232 journal smoke disarms on failure, same persisted plan resumes without
  s.props.BILLING_TEST_JOURNAL_SMOKE_ENABLED='true';const r=clone(s.api.journalSmoke());
  assert.equal(r.journal_entries,3);assert.equal(s.props.BILLING_TEST_JOURNAL_SMOKE_PLAN,plan);
  assert.equal(s.tables().Invoices.length,3);assert.equal(s.tables().JournalEntries.length,3);
+});
+
+test('#232 interrupted by Sheets read quota after 3 journals, recovery verifies and closes without more invoices or IDs',()=>{
+ const s=setup();s.props.BILLING_TEST_SMOKE_ENABLED='true';s.api.manualSmoke();
+ s.props.BILLING_TEST_JOURNAL_SETUP_ENABLED='true';s.api.journalSetup();
+ s.props.BILLING_TEST_JOURNAL_SMOKE_ENABLED='true';s.quotaAfterJournal();
+ assert.throws(()=>s.api.journalSmoke(),/Quota exceeded/);
+ assert.equal(s.props.BILLING_TEST_JOURNAL_SMOKE_ENABLED,'false');
+ const plan=JSON.parse(s.props.BILLING_TEST_JOURNAL_SMOKE_PLAN);
+ s.resetQuota();const b=s.tables();
+ assert.equal(b.JournalEntries.length,3);assert.equal(b.Invoices.length,5);
+ assert.equal(b.Operations.some(o=>o.request_id===plan.ids.duplicatePost),false);
+ assert.equal(b.Settings.find(r=>r.key==='accounting_journal_test_enabled').value_json,true);
+ assert.throws(()=>s.api.journalRecovery(),/Manuaalista palautusta/);
+ s.props.BILLING_TEST_JOURNAL_RECOVERY_ENABLED='true';
+ s.actor(viewer);assert.throws(()=>s.api.journalRecovery(),/Vain testinomistaja/);s.actor(owner);
+ const r=clone(s.api.journalRecovery());
+ assert.deepEqual(r.output_vat_cents,[2550,1530,0]);assert.equal(r.duplicate_post_blocked,true);assert.equal(r.prior_smoke_verified,true);
+ const after=s.tables();assert.deepEqual(after.Invoices,b.Invoices);assert.deepEqual(after.JournalEntries,b.JournalEntries);
+ assert.equal(after.Operations.length,b.Operations.length+1);assert.equal(after.Operations.find(o=>o.request_id===plan.ids.duplicatePost).result_json.duplicate,true);
+ assert.equal(after.Settings.find(r=>r.key==='accounting_journal_test_enabled').value_json,false);
+ assert.equal(s.props.BILLING_TEST_JOURNAL_RECOVERY_ENABLED,'false');
+ s.props.BILLING_TEST_JOURNAL_RECOVERY_ENABLED='true';const repeat=s.writes;
+ assert.deepEqual(clone(s.api.journalRecovery()),r);assert.equal(s.writes,repeat);
+ assert.ok(s.mutations.every(id=>id==='BILL-TEST'));assert.ok(!s.reads.includes('PROD-NEVER-OPEN'));
+});
+test('#232 recovery duplicate write lost response is disarmed and exact saved receipt verifies on retry',()=>{
+ const s=setup();s.api.setup();s.props.BILLING_TEST_JOURNAL_SETUP_ENABLED='true';s.api.journalSetup();
+ s.props.BILLING_TEST_JOURNAL_SMOKE_ENABLED='true';s.quotaAfterJournal();
+ assert.throws(()=>s.api.journalSmoke(),/Quota exceeded/);s.resetQuota();
+ s.props.BILLING_TEST_JOURNAL_RECOVERY_ENABLED='true';s.fail(1,true);
+ assert.throws(()=>s.api.journalRecovery(),/UNKNOWN_OUTCOME/);
+ assert.equal(s.props.BILLING_TEST_JOURNAL_RECOVERY_ENABLED,'false');
+ assert.equal(s.tables().Settings.find(r=>r.key==='accounting_journal_test_enabled').value_json,false);
+ s.props.BILLING_TEST_JOURNAL_RECOVERY_ENABLED='true';
+ const r=clone(s.api.journalRecovery());assert.equal(r.journal_gate_disabled,true);assert.equal(r.prior_smoke_verified,false);
+ assert.equal(s.tables().JournalEntries.length,3);assert.equal(s.tables().Invoices.length,3);
 });

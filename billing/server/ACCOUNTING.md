@@ -137,3 +137,31 @@ vain synteettiset summat ja onnistumisliput, ei henkilötietoja tai tunnisteita.
 Paikallinen integraatiotesti käyttää oikeaa RPC- ja Sheets-sovitinkoodia
 mockatuilla Google-palveluilla; Google-rehearsalin tulos on varmennettava
 erikseen. Testin toteutus ei ole virallinen ALV-ilmoituksen laskenta.
+
+### Jos Google Sheetsin lukukiintiö katkaisee testin kolmannen kirjauksen jälkeen
+
+Älä käynnistä koko testiä uudelleen, jos kolme testikirjausta on jo
+pysyvästi tallennettu. Odota vähintään yksi minuutti viimeisestä lukupyynnöstä
+(kiintiöikkunan palautuminen). Asenna uusimman version TEST-koodi
+ja aseta erillinen `BILLING_TEST_JOURNAL_RECOVERY_ENABLED=true`. Suorita editorissa
+`recoverBillingJournalSmokeTest`. Se tarkistaa tallennetun alkuperäisen suunnitelman
+ja kaikkien kymmenen lasku-/hyvitys-/hyväksyntäaskeleen COMMITTED-tilat yhdellä
+lukukierroksella, kolme laskua sekä kolme tasapainoista TEST-kirjausta, ja
+aiemman erillisen 100/40/10 € testiketjun, jos sen suunnitelma on tallessa.
+
+Palautus käyttää ainoastaan tallennetun suunnitelman `duplicatePost`-pyyntötunnusta,
+jos uusintaa ei ole vielä todettu COMMITTED-tilaan. Jo kirjattu uusinta luetaan
+suoraan talteen. Se ei anna uusia UUID-tunnuksia, luo laskuja tai hyvityksiä,
+eikä toista aiempia kutsuja. Enintään yksi RPC-kutsu ja muutama lukukierros.
+Muut laskut, rivit, journal, maksut, kohdistukset, viennit, audit ja muut
+operaatiot tarkistetaan muuttumattomiksi ennen TEST-kirjauslipun sulkemista.
+Onnistuneessa tuloksessa `recovered: true`, `journal_gate_disabled: true`,
+`duplicate_post_blocked: true`, ALV 2550 → 1530 → 0 senttiä ja
+`prior_smoke_verified: true`, jos aiempi testiketju on olemassa.
+
+Jos Google edelleen ilmoittaa kiintiöstä, wrapper palauttaa kertaluvan falseen;
+TEST-kirjauslipun sulkeminen voi joutua odottamaan kiintiöikkunaa. Odota jälleen
+ja käytä ainoastaan samaa palautusfunktiota, ei uutta suunnitelmaa. Jos jokin
+kymmenestä alkuperäisestä askeleesta puuttuu, palautus ei tee sitä itse,
+vaan pysäyttää testin ja yrittää sulkea TEST-kirjauslipun. Tämä toiminto ei
+ole tuotantoa varten eikä muuta uuden laskun numerointia.
