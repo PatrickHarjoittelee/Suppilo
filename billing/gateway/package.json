@@ -1,0 +1,17 @@
+{
+  "name": "suppilo-billing-test-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Isolated synthetic TEST billing gateway",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node index.cjs",
+    "test": "node --test ../../tests/billing-gateway.test.cjs"
+  },
+  "dependencies": {
+    "google-auth-library": "10.5.0"
+  }
+}
