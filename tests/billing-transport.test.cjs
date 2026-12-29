@@ -162,7 +162,7 @@ test('accounting preview/list/summary are read-only; posting needs persistent re
  const client=freshClient().billingClient,calls=[];
  const runner={withSuccessHandler(success){return {withFailureHandler(){return {billingRpc(req){calls.push(req.method);success({ok:true,data:{},request_id:req.request_id,api_version:1});}};}};}};
  client.setTransport(client.createGoogleScriptTransport(runner,{}));
- for(const method of ['accounting.journalConfig','accounting.salesProposal','accounting.journalList','accounting.salesJournalSummary'])assert.equal((await client.call(method,{})).ok,true);
+ for(const method of ['accounting.journalConfig','accounting.salesProposal','accounting.journalList','accounting.salesJournalSummary','accounting.cashVatPreview','accounting.cashVatInvoicePreview'])assert.equal((await client.call(method,{})).ok,true);
  const denied=await client.call('accounting.approveSalesProposal',{invoice_id:'SYNTHETIC'});
  assert.equal(denied.error.code,'CONFIG_MISMATCH');assert.equal(calls.includes('accounting.approveSalesProposal'),false);
 });

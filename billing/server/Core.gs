@@ -37,6 +37,7 @@ const BillingCore_ = (() => {
     'payments.import':['accountant'],'payments.allocate':['accountant'],'exports.create':['accountant'],'exports.get':['accountant'],
     'accounting.salesProposal':['accountant'],'accounting.approveSalesProposal':['accountant'],
     'accounting.journalConfig':['accountant'],'accounting.journalList':['accountant'],'accounting.salesJournalSummary':['accountant'],
+    'accounting.cashVatPreview':['accountant'],'accounting.cashVatInvoicePreview':['accountant'],
     'invoices.list':['viewer','editor','approver','accountant'],'invoices.get':['viewer','editor','approver','accountant'],
     'invoices.preview':['viewer','editor','approver'],'invoices.createDraft':['editor'],'invoices.updateDraft':['editor'],
     'invoices.issue':['approver'],'invoices.creditDraft':['approver'],'invoices.abandonDraft':['editor','approver'],
@@ -72,7 +73,7 @@ const BillingCore_ = (() => {
       if(method==='accounts.get'||method==='invoices.createDraft'||method==='account.summary')return string(params.account_id);
       if(method==='invoices.list')return params.account_id==null?null:string(params.account_id);
       if(method==='invoices.creditDraft')return must('Invoices',params.original_invoice_id).account_id;
-      if(method.startsWith('invoices.')||['accounting.salesProposal','accounting.approveSalesProposal'].includes(method))return must('Invoices',params.invoice_id).account_id;
+      if(method.startsWith('invoices.')||['accounting.salesProposal','accounting.approveSalesProposal','accounting.cashVatInvoicePreview'].includes(method))return must('Invoices',params.invoice_id).account_id;
       return null;
     };
     const opAccess=op=>{if(op.actor_id!==actor)err('FORBIDDEN','Ei operaation oikeutta');const dispatch=get('Dispatches',op.entity_id);const inv=get('Invoices',dispatch?.invoice_id||op.entity_id);const contract=get('Contracts',op.entity_id);permit(op.method,/^(payments|exports)\./.test(op.method)?null:(inv?.account_id??contract?.account_id??null));};
@@ -361,6 +362,7 @@ const BillingCore_ = (() => {
     }
     function journalConfig(){
       const cfg=settings('accounting_sales_v1');
+      if(cfg?.basis==='CASH')err('NOT_READY','Maksuperusteinen ALV vaatii pankki-, osto- ja siirtymäprosessin');
       if(cfg?.enabled!==true||cfg.mapping_verified!==true)err('NOT_READY','Kirjanpitäjän vahvistama tilikartta puuttuu');
       const chart=string(cfg.chart_id,100),fiscal=string(cfg.fiscal_year_id,100);
       const accounts=['receivables','sales_income','output_vat'].map(k=>string(cfg.accounts?.[k],40));
@@ -406,11 +408,31 @@ const BillingCore_ = (() => {
       }
       return entry;
     }
+    const cashPolicy=()=>settings('accounting_cash_policy_v1');
+    const cashSelected=()=>settings('accounting_sales_v1')?.basis==='CASH';
+    const cashEligibilityStatus=()=>{
+      const q=cashPolicy(),amount=q?.statutory_calendar_turnover_cents,limit=50000000;
+      const verified=q?.eligibility_verified===true&&String(q.eligibility_year)===day.slice(0,4)&&Number.isSafeInteger(amount)&&amount>=0;
+      return {calendar_year:day.slice(0,4),verified,threshold_cents:limit,warning_threshold_cents:45000000,
+        statutory_calendar_turnover_cents:verified?amount:null,status:!verified?'UNVERIFIED':amount>limit?'LIMIT_EXCEEDED_REVIEW':amount>=45000000?'NEAR_LIMIT_REVIEW':'BELOW_WARNING'};
+    };
+    const cashPreviewEnabled=()=>!prod&&cashSelected()&&cashPolicy()?.preview_enabled===true;
+    function cashPreviewGate(){
+      if(!cashPreviewEnabled())err('NOT_READY','Maksuperusteisen ALV:n esikatselu on vain eristetyssä TESTissä');
+      return cashPolicy();
+    }
     if(m==='accounting.journalConfig'){
       require(Object.keys(p).length===0);
-      if(settings('accounting_sales_v1')?.enabled!==true||settings('accounting_sales_v1')?.mapping_verified!==true)return {enabled:false,chart_id:null,fiscal_year_id:null,periods:[],vat_period_mode:'MONTHLY',vat_periods:[]};
+      if(cashSelected())return {enabled:false,basis:'CASH',chart_id:null,fiscal_year_id:null,periods:[],vat_period_mode:'MONTHLY',vat_periods:[],
+        cash_activation_ready:false,cash_preview_test_only:cashPreviewEnabled(),cash_eligibility:cashEligibilityStatus(),
+        activation_blockers:['AP_PAYMENT_FLOW','BANK_ALLOCATION_FLOW','CUTOVER_REGISTER','ELIGIBILITY_VERIFICATION']};
+      if(settings('accounting_sales_v1')?.enabled!==true||settings('accounting_sales_v1')?.mapping_verified!==true)return {enabled:false,basis:null,cash_activation_ready:false,cash_preview_test_only:false,chart_id:null,fiscal_year_id:null,periods:[],vat_period_mode:'MONTHLY',vat_periods:[]};
       const c=journalConfig();
-      return {enabled:journalEnabled(),chart_id:c.chart,fiscal_year_id:c.fiscal,periods:c.periods,vat_period_mode:'MONTHLY',vat_periods:c.vatPeriods};
+      return {enabled:journalEnabled(),basis:'INVOICE',cash_activation_ready:false,cash_preview_test_only:false,chart_id:c.chart,fiscal_year_id:c.fiscal,periods:c.periods,vat_period_mode:'MONTHLY',vat_periods:c.vatPeriods};
+    }
+    if(m==='accounting.cashVatPreview'){
+      const policy=cashPreviewGate();require(Object.keys(p).every(k=>['source','events','as_of'].includes(k)));
+      return BillingCashVat_.preview(policy,p.source,p.events,p.as_of);
     }
     if(['accounting.journalList','accounting.salesJournalSummary'].includes(m)){
       const c=journalConfig(),allowed=m==='accounting.journalList'?['fiscal_year_id','period_id','cursor','limit']:['fiscal_year_id','period_id','vat_period_id'];
@@ -430,6 +452,54 @@ const BillingCore_ = (() => {
         scope:prod?'POSTED_SALES_ONLY':'POSTED_TEST_SALES_ONLY',official_vat_return:false};
     }
     const i=must('Invoices',p.invoice_id);
+    if(m==='accounting.cashVatInvoicePreview'){
+      const policy=cashPreviewGate();
+      require(Object.keys(p).every(k=>['invoice_id','as_of'].includes(k)));
+      require(i.kind==='INVOICE'&&i.state==='ISSUED','Vain alkuperäisen vahvistetun laskun esikatselu');
+      const checkSource=inv=>{
+        require(inv.state==='ISSUED'&&inv.currency==='EUR'&&inv.seller_snapshot_json?.country==='FI'&&inv.buyer_snapshot_json?.country==='FI'&&rowsFor(inv).length&&rowsFor(inv).every(r=>r.tax_code==='FI_STANDARD'&&r.vat_bps===2550),'Vain tavallinen kotimaan lasku');
+        if(!inv.immutable_hash||invoiceDigest(inv)!==inv.immutable_hash)err('CONFLICT','Laskun muuttumaton sisältö ei täsmää');
+        const total=totals(rowsFor(inv));require(['net_cents','vat_cents','gross_cents'].every(k=>total[k]===inv[k]),'Laskun summat eivät täsmää');
+      };
+      checkSource(i);
+      require(!rowsFor(i).some(r=>r.subscription_id||r.period_start||r.period_end_exclusive),'Kausipalvelun suoritusajankohta vaatii erilliskäsittelyn');
+      const performance=date(i.service_through??i.service_from),transition=performance>=date(policy.transition_date)?'POST_CUTOVER':'LEGACY_ALREADY_REPORTED';
+      const source={source_id:i.invoice_id,kind:'SALE',currency:'EUR',domestic:true,ordinary:true,tax_code:'FI_STANDARD',vat_bps:2550,
+        performance_date:performance,gross_cents:i.gross_cents,vat_cents:i.vat_cents,tax_row_count:rowsFor(i).length,transition,
+        ...(transition==='LEGACY_ALREADY_REPORTED'?{cutover_review:policy.legacy_openings?.[i.invoice_id]}:{})};
+      const candidates=[];
+      for(const a of t.PaymentAllocations.filter(x=>x.invoice_id===i.invoice_id)){
+        const pm=must('Payments',a.payment_id);
+        require(['POSTED','REVERSED'].includes(pm.status)&&pm.currency==='EUR'&&['SYNTHETIC','MANUAL_TEST','BANK_TEST'].includes(pm.source),'Vain eristetty testimaksu');
+        const reversing=a.amount_cents<0;
+        require(reversing===!!a.reverses_allocation_id,'Maksun oikaisulähde puuttuu');
+        candidates.push({event_id:'allocation:'+a.allocation_id,type:reversing?'REVERSAL':'PAYMENT',date:date(pm.booking_date),recorded_at:a.created_at,
+          payment_id:pm.payment_id,allocation_id:a.allocation_id,reference:pm.reference??null,gross_cents:Math.abs(a.amount_cents),
+          evidence_id:a.allocation_id,approved:true,reason:'Synthetic posted payment allocation',
+          ...(reversing?{reverses_event_id:'allocation:'+a.reverses_allocation_id}:{})});
+      }
+      for(const link of t.CreditNotes.filter(x=>x.original_invoice_id===i.invoice_id)){
+        const c=must('Invoices',link.credit_invoice_id);if(c.state!=='ISSUED')continue;checkSource(c);
+        require(c.kind==='CREDIT'&&c.account_id===i.account_id,'Hyvityksen lähde ei täsmää');
+        const allocation=policy.credit_allocations?.[c.invoice_id];
+        candidates.push({event_id:'credit:'+c.invoice_id,type:'CREDIT',date:date(c.issue_date),recorded_at:c.issued_at,
+          gross_cents:-c.gross_cents,vat_cents:-c.vat_cents,evidence_id:c.invoice_id,approved:true,reason:'Synthetic issued credit',
+          ...(allocation?{allocation:copy(allocation)}:{})});
+      }
+      // Date comes from the source allocation/credit; never a browser VAT date.
+      // Same-day simultaneous mixed types require a verified synthetic ordering
+      // (e.g. importer and credit-note timestamps in tests may be identical).
+      candidates.sort((a,b)=>a.date.localeCompare(b.date)||String(a.recorded_at).localeCompare(String(b.recorded_at))||
+        ((policy.event_sequence?.[a.event_id]??0)-(policy.event_sequence?.[b.event_id]??0))||a.event_id.localeCompare(b.event_id));
+      for(let n=1;n<candidates.length;n++){
+        const a=candidates[n-1],b=candidates[n];
+        if(a.date===b.date&&a.recorded_at===b.recorded_at&&a.type!==b.type)require(Number.isSafeInteger(policy.event_sequence?.[a.event_id])&&Number.isSafeInteger(policy.event_sequence?.[b.event_id])&&policy.event_sequence[a.event_id]!==policy.event_sequence[b.event_id],'Saman päivän lähdetapahtumien järjestys vaatii tarkistuksen');
+      }
+      const events=candidates.map(({recorded_at,...event},sequence)=>({...event,sequence}));
+      const projection=BillingCashVat_.preview(policy,source,events,p.as_of);
+      if(candidates.some(x=>x.payment_id&&must('Payments',x.payment_id).booking_date!==must('Payments',x.payment_id).value_date))projection.warnings.push('BOOKING_VALUE_DATE_REVIEW');
+      return projection;
+    }
     function salesProposal(){
       // Derived preview only. Never write ledger, operations, counters or audit rows here.
       // Fiscal periods and account mapping are trusted configuration, not browser inputs.
