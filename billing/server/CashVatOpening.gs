@@ -198,7 +198,8 @@ const BillingCashVatOpening_=(()=>{
        const open=q=>chart.periods.some(x=>x.period_id===q.period_id&&x.status==='OPEN')&&(q.accounting_date.slice(0,4)===String(policy.eligibility_year)||policy.journal_cross_year_reviewed?.includes(q.accounting_date.slice(0,4))===true);
        let r=t.CashVatOpeningRegisters.find(x=>x.cutover_date===chart.cutoff);
        if(m==='accounting.recordCashVatOpening'){
-         keys(p,['source','confirm_review','review_reason']);const reason=review(),source=normalize(t,e,p.source,chart,day),source_hash=e.hash(canonical(source));
+         keys(p,['source','expected_source_hash','confirm_review','review_reason']);const reason=review(),source=normalize(t,e,p.source,chart,day),source_hash=e.hash(canonical(source));
+         if(p.expected_source_hash!==undefined&&digest(p.expected_source_hash)!==source_hash)fail('Avaustuonnin tarkiste muuttui','CONFLICT');
          if(r){verifyRegister(t,e,r,chart,day);if(r.source_hash!==source_hash)fail('Avausrekisteri on jo vahvistettu eri sisällöllä','CONFLICT');return commit(r.opening_id,{opening:copy(r),duplicate:true},'DUPLICATE_OPENING');}
          const chart_hash=chartHash(e,chart),review_fingerprint=e.hash(canonical({source_hash,chart_hash,reviewed_by:actor,reviewed_at:now,review_reason:reason}));
          r={opening_id:e.uuid(),cutover_date:chart.cutoff,chart_id:chart.chart_id,chart_hash,source_hash,review_fingerprint,source_json:source,status:'REVIEWED_TEST',reviewed_by:actor,reviewed_at:now,review_reason:reason};
@@ -249,5 +250,15 @@ const BillingCashVatOpening_=(()=>{
      return {ok:true,data,request_id:rid,api_version:1};
    }catch(e){return {ok:false,error:{code:e.billingCode||'INTERNAL',message:e.billingCode?e.message:'TEST-avauspalvelun virhe',field_errors:[],retryable:!!e.retryable},request_id:rid,api_version:1};}
  }
- return {routes,writes,enabled,serve,monthlyOpening,bankKey,legacyOpenGross,hasVerifiedOpening:(t,e,policy,day)=>{const chart=active(policy),r=t.CashVatOpeningRegisters?.find(x=>x.cutover_date===chart.cutoff);return !!r&&!!verifiedOpening(t,e,r,chart,day).entry;}};
+ function previewImport(t,e,raw,policy,day){
+   const chart=active(policy),source=normalize(t,e,raw,chart,day),source_hash=e.hash(canonical(source)),existing=t.CashVatOpeningRegisters.find(x=>x.cutover_date===chart.cutoff);
+   if(existing)verifyRegister(t,e,existing,chart,day);
+   const duplicate=!!existing&&existing.source_hash===source_hash,blockers=existing&&!duplicate?['EXISTING_OPENING_DIFFERENT_SOURCE']:[];
+   return {source,source_hash,summary:{trial_debit_cents:sum(source.trial_balance,x=>x.debit_cents),trial_credit_cents:sum(source.trial_balance,x=>x.credit_cents),
+     open_receivables_cents:sum(source.open_items.filter(x=>x.kind==='AR'),x=>x.open_gross_cents),open_payables_cents:sum(source.open_items.filter(x=>x.kind==='AP'),x=>x.open_gross_cents),
+     bank_opening_cents:sum(source.bank_balances,x=>x.statement_balance_cents),prior_reported_open_vat_cents:sum(source.open_items.filter(x=>x.kind==='AR'),x=>x.open_vat_cents),
+     prior_deducted_open_vat_cents:sum(source.open_items.filter(x=>x.kind==='AP'),x=>x.open_vat_cents)},
+     duplicate,existing_opening_id:existing?.opening_id??null,can_record:blockers.length===0,blockers};
+ }
+ return {routes,writes,enabled,serve,monthlyOpening,bankKey,legacyOpenGross,previewImport,hasVerifiedOpening:(t,e,policy,day)=>{const chart=active(policy),r=t.CashVatOpeningRegisters?.find(x=>x.cutover_date===chart.cutoff);return !!r&&!!verifiedOpening(t,e,r,chart,day).entry;}};
 })();

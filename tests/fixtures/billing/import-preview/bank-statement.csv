@@ -1,0 +1,4 @@
+external_transaction_id;booking_date;value_date;amount_cents;reference;booking_status;reversal_indicator
+SYNTHETIC-BANK-IN;2027-01-02;2027-01-02;5020;12345;BOOK;false
+SYNTHETIC-BANK-OUT;2027-01-03;2027-01-03;-2510;SYNTHETIC-AP-REF;BOOK;false
+SYNTHETIC-BANK-UNMATCHED;2027-01-04;2027-01-05;1000;;BOOK;false

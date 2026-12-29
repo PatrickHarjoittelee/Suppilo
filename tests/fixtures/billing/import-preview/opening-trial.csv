@@ -1,0 +1,7 @@
+account_code;debit_cents;credit_cents
+TEST-receivables;7530;0
+TEST-payables;0;7530
+TEST-BANK;20000;0
+TEST-output_vat;0;2550
+TEST-deductible_input_vat;1000;0
+TEST-EQUITY;0;18450
