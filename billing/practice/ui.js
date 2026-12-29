@@ -8,10 +8,11 @@ function action(parent,label,fn){const b=add(parent,'button',label);b.type='butt
 function table(parent,heads,rows){const wrap=add(parent,'div');wrap.className='tablewrap';const t=add(wrap,'table'),tr=add(add(t,'thead'),'tr');heads.forEach(h=>add(tr,'th',h));const body=add(t,'tbody');for(const r of rows){const row=add(body,'tr');r.forEach(v=>add(row,'td',String(v??'')));}}
 function cents(input){const s=input.value.trim().replace(',','.');if(!/^\d{1,7}(\.\d{1,2})?$/.test(s)||Number(s)<=0)throw Error('Anna positiivinen euromäärä.');return Math.round(Number(s)*100);}
 function amountBox(parent,value){const input=add(parent,'input');input.inputMode='decimal';input.value=(value/100).toFixed(2);input.setAttribute('aria-label','Maksun euromäärä');return input;}
+const partnerOptions=(select)=>{for(const c of Practice.companies){const o=add(select,'option',c.buyer.name);o.value=c.account_id;}};
 const row=net=>({description:'TEST-Harjoituspalvelu',unit:'kpl',quantity_milli:1000,unit_net_cents:net,discount_bps:0,vat_bps:2550,tax_code:'FI_STANDARD'});
 const rpc=(m,p)=>app.rpc(m,p),date=async()=> (await app.read()).date;
 function job(fn){if(busy)return;busy=true;document.querySelectorAll('button').forEach(b=>b.disabled=true);Promise.resolve().then(fn).catch(e=>tell(e.message||'Harjoitustoiminto epäonnistui.')).finally(()=>{busy=false;document.querySelectorAll('button').forEach(b=>b.disabled=false);});}
-function name(i){return (i.invoice_number||'Luonnos')+' · '+(i.kind==='CREDIT'?'Hyvityslasku':'Myyntilasku')+' · '+money(i.gross_cents)+' · '+({DRAFT:'luonnos',ISSUED:'vahvistettu',ABANDONED:'hylätty',ISSUING:'vahvistetaan'}[i.state]||i.state);}
+function name(i){return (i.invoice_number||'Luonnos')+' · '+(i.kind==='CREDIT'?'Hyvityslasku':'Myyntilasku')+' · '+(i.buyer_snapshot_json?.name||'TEST-asiakas')+' · '+money(i.gross_cents)+' · '+({DRAFT:'luonnos',ISSUED:'vahvistettu',ABANDONED:'hylätty',ISSUING:'vahvistetaan'}[i.state]||i.state);}
 function renderProposals(parent,proposals,approve){
  for(const p of proposals){const x=add(parent,'div');x.className='box';add(x,'b',p.entry_type+' · '+p.accounting_date+' · '+(p.status==='POSTED_TEST'?'Kirjattu':'Ehdotus'));table(x,['Tili','Debet','Kredit'],p.lines.map(l=>[l.account_code,money(l.debit_cents),money(l.credit_cents)]));
   if(p.can_approve&&p.status==='PROPOSED')action(x,'Hyväksy TEST-kirjaus',()=>approve(p));}
@@ -23,7 +24,7 @@ async function sales(){
 }
 async function saleDetail(){
  const d=$('saleDetail');d.replaceChildren();if(!selectedSale)return;
- const x=await rpc('invoices.get',{invoice_id:selectedSale}),i=x.invoice,day=await date(),p=add(d,'div');p.className='box';add(p,'h3',name(i));add(p,'p','Veroton '+money(i.net_cents)+' · ALV '+money(i.vat_cents)+' · yhteensä '+money(i.gross_cents));
+ const x=await rpc('invoices.get',{invoice_id:selectedSale}),i=x.invoice,day=await date(),p=add(d,'div');p.className='box';add(p,'h3',name(i));add(p,'p','Myyjä: '+i.seller_snapshot_json?.name+' · Ostaja: '+i.buyer_snapshot_json?.name);add(p,'p','Veroton '+money(i.net_cents)+' · ALV '+money(i.vat_cents)+' · yhteensä '+money(i.gross_cents));
  if(i.state==='DRAFT'){
   if(i.kind==='INVOICE'&&i.service_from!==day)action(p,'Aseta suoritepäiväksi '+day,async()=>{await rpc('invoices.updateDraft',{invoice_id:i.invoice_id,expected_version:x.version,patch:{service_from:day}});await sales();});
   action(p,'Esikatsele ja vahvista TEST-lasku',async()=>{const r=await rpc('invoices.preview',{invoice_id:i.invoice_id,expected_version:x.version});if(r.validation?.length)throw Error(r.validation.map(z=>z.message).join('; '));if(!confirm('Vahvista vain TEST-lasku '+money(i.gross_cents)+'?'))return;await rpc('invoices.issue',{invoice_id:i.invoice_id,expected_version:x.version});tell('TEST-lasku vahvistettu. Ei lähetetty.');await sales();});
@@ -40,13 +41,23 @@ async function saleDetail(){
  const j=await rpc('accounting.cashVatTestJournal',{invoice_id:i.invoice_id,as_of:day});add(p,'p','Kirjattu veroton myynti '+money(j.net_sales_cents)+' · odottava myynnin ALV '+money(j.deferred_output_vat_cents)+' · ilmoituskelpoinen myynnin ALV (laskennallinen TEST) '+money(j.output_vat_cents));
 }
 async function purchases(){
- const {tables}=await app.read(),list=$('purchaseList');list.replaceChildren();if(!tables.CashVatPurchases.length)add(list,'p','Ei vielä harjoitustositeita.');
- for(const i of tables.CashVatPurchases.slice().reverse())action(list,i.document_number+' · '+money(i.gross_cents),async()=>{selectedPurchase=i.purchase_id;await purchaseDetail();});
+ const {tables}=await app.read(),list=$('purchaseList'),inbox=$('incomingList');list.replaceChildren();inbox.replaceChildren();
+ if(!tables.CashPurchaseIntake.length)add(inbox,'p','Ei vielä saapuneita TEST-ostotositteita.');
+ for(const i of tables.CashPurchaseIntake.slice().reverse()){
+  const x=add(inbox,'div');x.className='box';const z=i.source_json;
+  add(x,'b',Practice.supplierName(i.supplier_legal_key)+' · '+(z.document_kind==='RECEIPT'?'Kuitti':'Ostolasku'));
+  add(x,'p','Tosite '+i.document_number+' · '+i.document_date+' · '+money(z.gross_cents)+' (ALV '+money(z.supplier_vat_cents)+')');
+  add(x,'p','Vastaanottaja: '+Practice.seller.name+' · '+(i.review_status==='LINKED_AP_TEST'?'Hyväksytty ostoreskontraan':i.review_status==='READY_FOR_AP_TEST'?'Saapunut, odottaa hyväksyntää':'Vaatii tarkastuksen'));
+  if(i.review_status==='READY_FOR_AP_TEST')action(x,'Hyväksy saapunut TEST-tosite',async()=>{if(!confirm('Hyväksytäänkö synteettinen ostotosite? Kirjanpitokirjaus hyväksytään erikseen.'))return;const r=await app.accept(i.intake_id);selectedPurchase=r.purchase.purchase_id;await purchases();tell('TEST-ostotosite tallennettu. Hyväksy kirjaus erikseen.');});
+  else if(i.purchase_id)action(x,'Avaa hyväksytty TEST-tosite',async()=>{selectedPurchase=i.purchase_id;await purchaseDetail();});
+ }
+ if(!tables.CashVatPurchases.length)add(list,'p','Ei vielä hyväksyttyjä harjoitustositeita.');
+ for(const i of tables.CashVatPurchases.slice().reverse())action(list,Practice.supplierName(i.supplier_key)+' · '+i.document_number+' · '+money(i.gross_cents),async()=>{selectedPurchase=i.purchase_id;await purchaseDetail();});
  await purchaseDetail();
 }
 async function purchaseDetail(){
  const d=$('purchaseDetail');d.replaceChildren();if(!selectedPurchase)return;const {tables}=await app.read(),i=tables.CashVatPurchases.find(v=>v.purchase_id===selectedPurchase);if(!i)return;
- const day=await date(),p=add(d,'div');p.className='box';add(p,'h3',i.document_number);add(p,'p','Brutto '+money(i.gross_cents)+' · ALV '+money(i.vat_cents));
+ const day=await date(),p=add(d,'div');p.className='box';add(p,'h3',i.document_number);add(p,'p','Toimittaja: '+Practice.supplierName(i.supplier_key));add(p,'p','Brutto '+money(i.gross_cents)+' · ALV '+money(i.vat_cents));
  const paid=tables.CashVatPurchaseEvents.filter(e=>e.purchase_id===i.purchase_id&&e.event_type==='PAYMENT').reduce((s,e)=>s+e.gross_cents,0),open=i.gross_cents-paid;
  if(open>0){const input=amountBox(p,open);action(p,'Kirjaa TEST-ostomaksutosite',async()=>{const n=cents(input);if(n>open)throw Error('Maksu ylittää avoimen ostovelan.');if(!confirm('Merkitäänkö synteettinen ostomaksu '+money(n)+'? Ei rahansiirtoa.'))return;const ref='TEST-'+uuid();await rpc('accounting.recordCashVatPurchasePayment',{purchase_id:i.purchase_id,payment:{source:'SYNTHETIC',external_account_key:Practice.bank,external_transaction_id:ref,amount_cents:n,booking_date:day,value_date:day,reference:null,evidence_id:ref,evidence_sha256:Practice.hash(ref)},confirm_review:true,review_reason:reason});tell('TEST-ostomaksutosite tallennettu.');await purchases();});}
  const result=await rpc('accounting.cashVatPurchaseProposals',{purchase_id:i.purchase_id,as_of:day});renderProposals(p,result.proposals,async q=>{await rpc('accounting.approveCashVatPurchaseEvent',{purchase_id:i.purchase_id,as_of:day,source_key:q.source_key,fingerprint:q.fingerprint,confirm_post:true,review_reason:reason});tell('TEST-ostokirjaus hyväksytty.');await purchases();});
@@ -68,11 +79,12 @@ async function tab(key){activeTab=key;document.querySelectorAll('[data-tab]').fo
 async function refresh(){const d=await date();$('date').value=d;$('month').value=d.slice(0,7);await tab(activeTab);}
 try{
  if(!navigator.locks||!crypto.randomUUID)throw Error('Avaa harjoitus tavallisessa ajantasaisessa Chrome-selaimessa. Tallennusta ei voi turvallisesti käyttää tässä selaimessa.');
- app=Practice.create(localStorage,uuid,navigator.locks);
+ app=Practice.create(localStorage,uuid,navigator.locks);partnerOptions($('saleCustomer'));partnerOptions($('purchaseSupplier'));
  $('advance').onclick=()=>job(async()=>{await app.setDate($('date').value);await refresh();tell('Harjoituspäivä päivitetty.');});
- $('reset').onclick=()=>job(async()=>{if(!confirm('Poistetaanko kaikki tämän selaimen TEST-harjoitustiedot? Tämä ei koske tuotantoa.'))return;await app.reset();selectedSale=null;selectedPurchase=null;await refresh();tell('Harjoitusjakso nollattu.');});
- $('draft').onclick=()=>job(async()=>{const net=cents($('saleAmount')),d=await date();const a=await rpc('invoices.createDraft',{account_id:Practice.account,currency:'EUR',rows:[row(net)]});await rpc('invoices.updateDraft',{invoice_id:a.invoice.invoice_id,expected_version:a.version,patch:{service_from:d}});selectedSale=a.invoice.invoice_id;await sales();tell('TEST-luonnos luotu.');});
- $('purchase').onclick=()=>job(async()=>{const net=cents($('purchaseAmount')),vat=Math.floor((net*2550+5000)/10000),day=await date(),ref='TEST-'+uuid();const p=await rpc('accounting.recordCashVatPurchase',{source:{document_kind:$('purchaseKind').value,supplier_key:'TEST-TOIMITTAJA',document_number:ref,evidence_id:ref,evidence_sha256:Practice.hash(ref),invoice_date:day,performance_date:day,gross_cents:net+vat,vat_cents:vat,currency:'EUR',domestic:true,ordinary:true,fully_deductible:true,tax_code:'FI_STANDARD',vat_bps:2550},confirm_review:true,review_reason:reason});selectedPurchase=p.purchase.purchase_id;await purchases();tell('TEST-ostotosite tallennettu. Hyväksy kirjaus erikseen.');});
+ $('reset').onclick=()=>job(async()=>{if(!confirm('Poistetaanko kaikki Spara TEST Oy:n harjoitustiedot tässä selaimessa? Oikeaan Spara Energia Oy:hyn tämä ei vaikuta.'))return;await app.reset();selectedSale=null;selectedPurchase=null;await refresh();tell('Harjoitusjakso nollattu.');});
+ $('draft').onclick=()=>job(async()=>{const net=cents($('saleAmount')),d=await date();const a=await rpc('invoices.createDraft',{account_id:$('saleCustomer').value,currency:'EUR',rows:[row(net)]});await rpc('invoices.updateDraft',{invoice_id:a.invoice.invoice_id,expected_version:a.version,patch:{service_from:d}});selectedSale=a.invoice.invoice_id;await sales();tell('TEST-luonnos luotu.');});
+ $('purchase').onclick=()=>job(async()=>{await app.receive($('purchaseSupplier').value,cents($('purchaseAmount')),$('purchaseKind').value);await purchases();tell('TEST-ostotosite saapui vastaanottoon. Tarkista ja hyväksy se erikseen.');});
+ $('samples').onclick=()=>job(async()=>{for(const [n,c] of Practice.companies.entries())await app.receive(c.account_id,n===0?10000:18000,'INVOICE');await purchases();tell('Kaksi TEST-esimerkkilaskua saapui vastaanottoon.');});
  $('refreshJournal').onclick=()=>job(journal);document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>job(()=>tab(b.dataset.tab)));
  job(async()=>{await refresh();tell('Harjoitusjakso valmis. Aloita ensimmäisestä TEST-laskusta tai ostotositteesta.');});
 }catch(e){document.querySelectorAll('button').forEach(b=>b.disabled=true);tell(e.message);}

@@ -7,7 +7,7 @@ function fixture(map=new Map()){
  return {P,a:P.create(storage,crypto.randomUUID,{request:async(k,f)=>f()}),map};
 }
 const row={description:'TEST-Harjoituspalvelu',unit:'kpl',quantity_milli:1000,unit_net_cents:10000,discount_bps:0,vat_bps:2550,tax_code:'FI_STANDARD'};
-async function issue(a,P){const d=await a.rpc('invoices.createDraft',{account_id:P.account,currency:'EUR',rows:[row]});
+async function issue(a,P,account=P.account){const d=await a.rpc('invoices.createDraft',{account_id:account,currency:'EUR',rows:[row]});
  const x=await a.rpc('invoices.updateDraft',{invoice_id:d.invoice.invoice_id,expected_version:d.version,patch:{service_from:(await a.read()).date}});
  const p=await a.rpc('invoices.preview',{invoice_id:x.invoice.invoice_id,expected_version:x.version});assert.equal(p.validation.length,0);
  return a.rpc('invoices.issue',{invoice_id:x.invoice.invoice_id,expected_version:x.version});}
@@ -33,4 +33,36 @@ test('disposable practice with real cash VAT engine: new invoice, later payment,
  await postBuy(a,buy.purchase.purchase_id,'PAYMENT');
  const report=await a.rpc('accounting.cashVatMonthlyReconciliation',{period_id:'2027-02'});assert.equal(report.packet.output_vat_cents,1020);assert.equal(report.packet.deductible_input_vat_cents,1020);assert.equal(report.packet.net_vat_cents,0);assert.equal(report.packet.official_vat_return,false);
  const reload=fixture(map).a;assert.equal((await reload.read()).tables.Invoices.length,3);await reload.reset();assert.equal((await reload.read()).tables.Invoices.length,0);assert.equal(map.get(realKey),'never-access-this');assert.equal(map.has(P.key),false);
+});
+
+test('Spara TEST Oy has two distinct synthetic customers and incoming counterparties; review links original once',async()=>{
+ const {P,a,map}=fixture(),[kiinteisto,tekniikka]=P.companies;
+ assert.equal(P.seller.name,'Spara TEST Oy');assert.notEqual(kiinteisto.account_id,tekniikka.account_id);assert.notEqual(kiinteisto.supplier_key,tekniikka.supplier_key);
+ const search=await a.rpc('accounts.search',{query:'TEST'});assert.equal(search.items.length,2);
+ const first=await issue(a,P,kiinteisto.account_id),second=await issue(a,P,tekniikka.account_id);
+ assert.equal(first.invoice.buyer_snapshot_json.name,'TEST Kiinteistö Oy');assert.equal(second.invoice.buyer_snapshot_json.name,'TEST Tekniikka Oy');assert.equal(first.invoice.seller_snapshot_json.name,'Spara TEST Oy');
+ await assert.rejects(a.rpc('accounts.get',{account_id:'REAL-ID'}),/harjoitusasiakas/);
+ await assert.rejects(a.receive('REAL-ID',10000),/harjoitustoimittaja/);
+ const r1=await a.receive(kiinteisto.account_id,10000),r2=await a.receive(tekniikka.account_id,18000);
+ assert.equal(r1.intake.supplier_legal_key,kiinteisto.supplier_key);assert.equal(r2.intake.supplier_legal_key,tekniikka.supplier_key);
+ assert.equal(r1.intake.review_status,'READY_FOR_AP_TEST');assert.equal(r2.intake.review_status,'READY_FOR_AP_TEST');
+ assert.equal((await a.read()).tables.CashVatPurchases.length,0);assert.equal((await a.read()).tables.CashVatPurchaseEntries.length,0);
+ const accepted=await a.accept(r1.intake.intake_id),duplicate=await a.accept(r1.intake.intake_id);
+ assert.equal(duplicate.duplicate,true);assert.equal(duplicate.purchase.purchase_id,accepted.purchase.purchase_id);
+ const r3=await a.receive(kiinteisto.account_id,5000);assert.notEqual(r3.intake.document_number,r1.intake.document_number);
+ await a.accept(r2.intake.intake_id);const x=await a.read();
+ assert.equal(x.tables.CashVatPurchases.length,2);assert.equal(x.tables.CashVatPurchaseEntries.length,0);
+ assert.equal(x.tables.CashPurchaseIntakeEvidence.length,3);assert.equal(x.tables.CashPurchaseIntake.find(i=>i.intake_id===r1.intake.intake_id).review_status,'LINKED_AP_TEST');
+ await postBuy(a,accepted.purchase.purchase_id,'ACCRUAL');assert.equal((await a.read()).tables.CashVatPurchaseEntries.length,1);
+ const reload=fixture(map).a;assert.equal((await reload.read()).tables.CashPurchaseIntake.length,3);
+ map.set('real-crm','unchanged');await reload.reset();assert.equal((await reload.read()).tables.CashPurchaseIntake.length,0);assert.equal(map.get('real-crm'),'unchanged');
+});
+test('existing version-one practice records remain intact when naming the test company',async()=>{
+ const {P,a,map}=fixture();const s=await issue(a,P);await post(a,s.invoice.invoice_id,'ACCRUAL');
+ const previous=JSON.parse(map.get(P.key));previous.version=1;previous.tables.Settings.find(r=>r.key==='seller').value_json={name:'Synteettinen Myyjä Oy',tax_id:'TEST-ONLY',address:'Testikatu 2',postal_code:'00000',city:'Testikaupunki',country:'FI'};map.set(P.key,JSON.stringify(previous));
+ const x=await a.read();assert.equal(x.version,2);assert.equal(x.tables.Settings.find(r=>r.key==='seller').value_json.name,'Spara TEST Oy');
+ assert.deepEqual(JSON.parse(JSON.stringify(x.tables.Invoices)),previous.tables.Invoices);
+ assert.deepEqual(JSON.parse(JSON.stringify(x.tables.CashVatEntries)),previous.tables.CashVatEntries);
+ const next=await issue(a,P,P.companies[1].account_id);assert.equal(next.invoice.invoice_number,'TEST-900002');assert.equal(next.invoice.seller_snapshot_json.name,'Spara TEST Oy');
+ assert.equal((await a.rpc('accounting.cashVatTestJournal',{invoice_id:s.invoice.invoice_id,as_of:'2027-01-01'})).deferred_output_vat_cents,2550);
 });
