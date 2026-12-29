@@ -35,6 +35,7 @@ const BillingCore_ = (() => {
     'accounts.get':['viewer','editor','approver'],'accounts.search':['viewer','editor','approver'],'products.list':['viewer','editor'],'products.save':['editor'],
     'account.summary':['viewer','editor','approver','accountant'],'reskontra.summary':['viewer','editor','approver','accountant'],
     'payments.import':['accountant'],'payments.allocate':['accountant'],'exports.create':['accountant'],'exports.get':['accountant'],
+    'accounting.salesProposal':['accountant'],
     'invoices.list':['viewer','editor','approver','accountant'],'invoices.get':['viewer','editor','approver','accountant'],
     'invoices.preview':['viewer','editor','approver'],'invoices.createDraft':['editor'],'invoices.updateDraft':['editor'],
     'invoices.issue':['approver'],'invoices.creditDraft':['approver'],'invoices.abandonDraft':['editor','approver'],
@@ -61,7 +62,7 @@ const BillingCore_ = (() => {
     if(settings('environment')!==(prod?'PROD':'TEST')||settings('delivery_enabled')!==false)err('CONFIG_MISMATCH','Laskutusympäristö ei täsmää');
     if(prod){
       if(e.owner!==actor||settings('manual_pdf_enabled')!==true)err('FORBIDDEN','Tuotannon manuaalinen laskutus ei ole käytössä');
-      if(!['accounts.get','accounts.search','products.list','products.save','account.summary','reskontra.summary','invoices.list','invoices.get','invoices.createDraft','invoices.updateDraft','invoices.preview','invoices.issue','invoices.abandonDraft','invoices.creditDraft','operations.get','operations.cancelUnseen'].includes(m))err('NOT_READY','Vain manuaalinen PDF-laskutus');
+      if(!['accounts.get','accounts.search','products.list','products.save','account.summary','reskontra.summary','invoices.list','invoices.get','invoices.createDraft','invoices.updateDraft','invoices.preview','invoices.issue','invoices.abandonDraft','invoices.creditDraft','accounting.salesProposal','operations.get','operations.cancelUnseen'].includes(m))err('NOT_READY','Vain manuaalinen PDF-laskutus');
     }
     const grants=t.BillingAccess.filter(r=>r.identity.toLowerCase()===actor&&r.status==='ACTIVE');
     const permit=(method,account)=>{const allowed=roles[method];if(!allowed)err('NOT_READY','Toiminto ei ole vielä käytössä');
@@ -70,7 +71,7 @@ const BillingCore_ = (() => {
       if(method==='accounts.get'||method==='invoices.createDraft'||method==='account.summary')return string(params.account_id);
       if(method==='invoices.list')return params.account_id==null?null:string(params.account_id);
       if(method==='invoices.creditDraft')return must('Invoices',params.original_invoice_id).account_id;
-      if(method.startsWith('invoices.'))return must('Invoices',params.invoice_id).account_id;
+      if(method.startsWith('invoices.')||method==='accounting.salesProposal')return must('Invoices',params.invoice_id).account_id;
       return null;
     };
     const opAccess=op=>{if(op.actor_id!==actor)err('FORBIDDEN','Ei operaation oikeutta');const dispatch=get('Dispatches',op.entity_id);const inv=get('Invoices',dispatch?.invoice_id||op.entity_id);const contract=get('Contracts',op.entity_id);permit(op.method,/^(payments|exports)\./.test(op.method)?null:(inv?.account_id??contract?.account_id??null));};
@@ -342,6 +343,58 @@ const BillingCore_ = (() => {
       save('CreditNotes',{credit_invoice_id:i.invoice_id,original_invoice_id:orig.invoice_id,reason:string(p.reason),created_at:now});setRows(i,rs);creditLimit(i);audit(i,'CREDIT_DRAFT',null,1);return commit(i.invoice_id,result(i));
     }
     const i=must('Invoices',p.invoice_id);
+    // Canonical source fingerprint deliberately excludes mutable metadata (e.g. payment allocations).
+    const canonicalRow=(table,row,exclude=[])=>Object.fromEntries(BILLING_SCHEMA_.tables[table].columns.filter(k=>!exclude.includes(k)).map(k=>[k,row[k]??null]));
+    const invoiceDigest=inv=>e.hash(canonical({invoice:canonicalRow('Invoices',inv,['immutable_hash','state','dispute_state','version','updated_at']),rows:rowsFor(inv).map(r=>canonicalRow('InvoiceRows',r)),credit:get('CreditNotes',inv.invoice_id)?canonicalRow('CreditNotes',get('CreditNotes',inv.invoice_id)):null}));
+    if(m==='accounting.salesProposal'){
+      // Derived preview only. Never write ledger, operations, counters or audit rows here.
+      // Fiscal periods and account mapping are trusted configuration, not browser inputs.
+      require(Object.keys(p).every(k=>['invoice_id','accounting_date','period_id'].includes(k)),'Tuntematon tiliöintikenttä');
+      if(i.state!=='ISSUED')err('CONFLICT','Vain vahvistetusta laskusta voi tehdä tiliöintiehdotuksen');
+      const cfg=settings('accounting_sales_v1');
+      if(cfg?.enabled!==true||cfg.mapping_verified!==true)err('NOT_READY','Kirjanpitäjän vahvistama tilikartta puuttuu');
+      const chart=string(cfg.chart_id,100),fiscal=string(cfg.fiscal_year_id,100);
+      const accounts=['receivables','sales_income','output_vat'].map(k=>string(cfg.accounts?.[k],40));
+      require(new Set(accounts).size===3,'Tiliöintirooleilla on oltava erilliset tilit');
+      const periodId=string(p.period_id,100),accountingDate=date(p.accounting_date);
+      require(Array.isArray(cfg.periods)&&cfg.periods.length>0&&cfg.periods.length<=60,'Kirjanpidon kaudet puuttuvat');
+      const periods=cfg.periods.map(q=>({id:string(q.period_id,100),start:date(q.starts_on),end:date(q.ends_before),status:q.status}));
+      require(new Set(periods.map(q=>q.id)).size===periods.length&&periods.every(q=>q.start<q.end&&['OPEN','LOCKED'].includes(q.status)),'Kirjanpitokauden määritys on virheellinen');
+      const overlapping=periods.filter(q=>q.start<=accountingDate&&accountingDate<q.end);
+      if(overlapping.length!==1||overlapping[0].id!==periodId||overlapping[0].status!=='OPEN')err('CONFLICT','Kirjanpitokausi puuttuu, on lukittu tai ei vastaa kirjauspäivää');
+      const verified=inv=>{
+        require(inv.state==='ISSUED'&&['INVOICE','CREDIT'].includes(inv.kind)&&inv.currency==='EUR'&&inv.seller_snapshot_json?.country==='FI'&&inv.buyer_snapshot_json?.country==='FI','Vain vahvistettu kotimaan eurolasku');
+        if(!inv.immutable_hash||invoiceDigest(inv)!==inv.immutable_hash)err('CONFLICT','Laskun muuttumattoman sisällön tarkiste ei täsmää');
+        const sign=inv.kind==='CREDIT'?-1:1,rs=rowsFor(inv);
+        require(rs.length>0&&rs.every(r=>r.tax_code==='FI_STANDARD'&&r.vat_bps===2550),'Vain tavallisen kotimaan 25,5 % verokannan laskut tässä vaiheessa');
+        for(const r of rs){const expected=money(r,sign);require(Object.keys(expected).every(k=>expected[k]===r[k]),'Laskurivin rahamäärä ei täsmää');}
+        const total=totals(rs);
+        require(['net_cents','vat_cents','gross_cents'].every(k=>total[k]===inv[k])&&sign*total.gross_cents>0,'Laskun summa ei täsmää tai on nolla');
+        return total;
+      };
+      const total=verified(i);
+      let original=null;
+      if(i.kind==='CREDIT'){
+        const link=must('CreditNotes',i.invoice_id),orig=must('Invoices',link.original_invoice_id);
+        require(orig.kind==='INVOICE'&&orig.account_id===i.account_id,'Hyvityksen alkuperäinen lasku ei täsmää');
+        verified(orig);creditLimit(i);
+        require(rowsFor(i).every(r=>rowsFor(orig).some(o=>o.row_id===r.original_row_id&&o.tax_code===r.tax_code&&o.vat_bps===r.vat_bps)),'Hyvitysrivin alkuperäinen rivi puuttuu');
+        original={invoice_id:orig.invoice_id,invoice_number:orig.invoice_number,immutable_hash:orig.immutable_hash};
+      }
+      const issue=date(i.issue_date),serviceFrom=date(i.service_from),serviceThrough=date(i.service_through??serviceFrom);
+      const reasons=[];
+      if(accountingDate!==issue||[serviceFrom,serviceThrough].some(d=>d.slice(0,7)!==accountingDate.slice(0,7)))reasons.push('CHECK_RECOGNITION_AND_VAT_PERIOD');
+      if(original)reasons.push('CHECK_ORIGINAL_POSTING_ACCOUNTS_AND_PERIOD');
+      const signed=[total.gross_cents,-total.net_cents,-total.vat_cents];
+      const lines=['receivables','sales_income','output_vat'].map((role,n)=>({role,account_code:accounts[n],debit_cents:Math.max(signed[n],0),credit_cents:Math.max(-signed[n],0)})).filter(l=>l.debit_cents||l.credit_cents);
+      const debit=sum(lines,'debit_cents'),credit=sum(lines,'credit_cents');
+      require(debit===credit,'Tiliöinti ei täsmää');
+      const proposal={schema_version:1,status:'PROPOSED',approval_required:true,ledger_posted:false,review_reasons:reasons,
+        source_key:'sales_invoice:'+i.invoice_id,source:{invoice_id:i.invoice_id,invoice_number:i.invoice_number,immutable_hash:i.immutable_hash,kind:i.kind,original_invoice:original},
+        fiscal_year_id:fiscal,chart_id:chart,period_id:periodId,accounting_date:accountingDate,invoice_date:issue,
+        service_from:serviceFrom,service_through:serviceThrough,currency:'EUR',lines,total_debit_cents:debit,total_credit_cents:credit};
+      return {...proposal,fingerprint:e.hash(canonical(proposal))};
+    }
     function creditLimit(invoice){
       if(invoice.kind!=='CREDIT')return;
       const link=must('CreditNotes',invoice.invoice_id),orig=must('Invoices',link.original_invoice_id);
@@ -353,8 +406,7 @@ const BillingCore_ = (() => {
       }
     }
     const validate=()=>{links(i);seller(i.seller_snapshot_json);party(i.buyer_snapshot_json);date(i.service_from);date(i.service_through??i.service_from);require(!i.service_through||i.service_through>=i.service_from);date(i.due_date);require(i.due_date>=day||i.kind==='CREDIT','Eräpäivä on menneisyydessä');require(rowsFor(i).length>0);for(const r of rowsFor(i)){if(r.subscription_id){const sub=must('Subscriptions',r.subscription_id),contract=must('Contracts',sub.contract_id);require(contract.account_id===i.account_id&&BillingSubscriptions_.validPeriod(sub,contract,r.period_start,r.period_end_exclusive),'Laskutuskausi tai sopimus ei ole voimassa');require(i.service_from===r.period_start&&i.service_through===addDays(r.period_end_exclusive,-1),'Palvelupäivien on vastattava laskutuskautta');}tax(r);const a=money(r,i.kind==='CREDIT'?-1:1);for(const k of Object.keys(a))require(a[k]===r[k],'Rivisumma ei täsmää');}creditLimit(i);};
-    const canonicalRow=(table,row,exclude=[])=>Object.fromEntries(BILLING_SCHEMA_.tables[table].columns.filter(k=>!exclude.includes(k)).map(k=>[k,row[k]??null]));
-    const digest=()=>e.hash(canonical({invoice:canonicalRow('Invoices',i,['immutable_hash','state','dispute_state','version','updated_at']),rows:rowsFor(i).map(r=>canonicalRow('InvoiceRows',r)),credit:get('CreditNotes',i.invoice_id)?canonicalRow('CreditNotes',get('CreditNotes',i.invoice_id)):null}));
+    const digest=()=>invoiceDigest(i);
     if(m==='invoices.get'){const out=result(i),credit_links=t.CreditNotes.filter(c=>c.original_invoice_id===i.invoice_id||c.credit_invoice_id===i.invoice_id);return {...out,credit_links,dispatches:t.Dispatches.filter(d=>d.invoice_id===i.invoice_id),balance:outstanding(i)};}
     if(m==='invoices.reminderCheck'){
       const b=outstanding(i);

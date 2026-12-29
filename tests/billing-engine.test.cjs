@@ -122,3 +122,48 @@ test('Apps Script compatible exact safe-integer money matches BigInt oracle at b
  const server=fs.readFileSync(path.join(root,'billing/server/Core.gs'),'utf8');
  assert.doesNotMatch(server,/\b\d+n\b|\bBigInt\(/);
 });
+
+const chartConfig={enabled:true,mapping_verified:true,chart_id:'TEST-CHART',fiscal_year_id:'TEST-2027',
+ accounts:{receivables:'TEST-AR',sales_income:'TEST-SALES',output_vat:'TEST-VAT'},
+ periods:[{period_id:'TEST-JAN',starts_on:'2027-01-01',ends_before:'2027-02-01',status:'OPEN'}]};
+const configureLedger=s=>s.tables.Settings.push({key:'accounting_sales_v1',value_json:clone(chartConfig),version:1});
+const proposalParams=i=>({invoice_id:i.invoice.invoice_id,accounting_date:'2027-01-01',period_id:'TEST-JAN'});
+test('accounting proposal balances 100 + 25.50 invoice and full/partial credits, no ledger writes',()=>{
+ const s=setup();configureLedger(s);
+ const i=s.issue(s.draft([{...line,unit_net_cents:10000}]));
+ const params=proposalParams(i),before=clone(s.tables);
+ const p=s.ok('accounting.salesProposal',params);
+ assert.deepEqual(p.lines.map(x=>[x.role,x.debit_cents,x.credit_cents]),[['receivables',12550,0],['sales_income',0,10000],['output_vat',0,2550]]);
+ assert.equal(p.total_debit_cents,p.total_credit_cents);
+ assert.equal(p.approval_required,true);assert.equal(p.ledger_posted,false);
+ assert.deepEqual(p,s.ok('accounting.salesProposal',params));assert.deepEqual(s.tables,before);
+ const credit=amount=>s.issue(s.ok('invoices.creditDraft',{original_invoice_id:i.invoice.invoice_id,
+  rows:[{original_row_id:i.rows[0].row_id,quantity_milli:1000,unit_net_cents:amount}],reason:'Synteettinen hyvitys'}));
+ const c=credit(4000),d=credit(6000),pc=s.ok('accounting.salesProposal',proposalParams(c)),pd=s.ok('accounting.salesProposal',proposalParams(d));
+ assert.deepEqual(pc.lines.map(x=>[x.debit_cents,x.credit_cents]),[[0,5020],[4000,0],[1020,0]]);
+ assert.deepEqual(pd.lines.map(x=>[x.debit_cents,x.credit_cents]),[[0,7530],[6000,0],[1530,0]]);
+ assert.equal(pc.source.original_invoice.invoice_id,i.invoice.invoice_id);assert.notEqual(p.source_key,pc.source_key);
+ assert.equal(pc.source.original_invoice.immutable_hash,i.invoice.immutable_hash);
+ assert.ok(pc.review_reasons.includes('CHECK_ORIGINAL_POSTING_ACCOUNTS_AND_PERIOD'));
+ assert.equal(s.ok('invoices.get',{invoice_id:i.invoice.invoice_id}).balance,0);
+ const revenue=x=>x.lines.filter(l=>l.role==='sales_income').reduce((n,l)=>n+l.credit_cents-l.debit_cents,0);
+ assert.equal(revenue(p)+revenue(pc),6000);assert.equal(revenue(p)+revenue(pc)+revenue(pd),0);
+ assert.deepEqual(s.ok('accounting.salesProposal',params),p);
+});
+test('accounting proposal fails safely on missing mapping, locked period, draft, tamper or unauthorized role',()=>{
+ const s=setup(),d=s.draft(),i=s.issue(d),params=proposalParams(i);
+ assert.equal(s.rpc('accounting.salesProposal',params).error.code,'NOT_READY');
+ configureLedger(s);
+ const draft=s.draft();assert.equal(s.rpc('accounting.salesProposal',proposalParams(draft)).error.code,'CONFLICT');
+ const cfg=s.tables.Settings.find(x=>x.key==='accounting_sales_v1').value_json;
+ cfg.periods[0].status='LOCKED';assert.equal(s.rpc('accounting.salesProposal',params).error.code,'CONFLICT');
+ cfg.periods[0].status='OPEN';assert.equal(s.rpc('accounting.salesProposal',{...params,accounting_date:'2027-02-01'}).error.code,'CONFLICT');
+ assert.equal(s.rpc('accounting.salesProposal',{...params,accounts:{receivables:'X'}}).error.code,'VALIDATION');
+ s.tables.BillingAccess.find(x=>x.role==='accountant').scope_json={account_ids:['OTHER']};
+ assert.equal(s.rpc('accounting.salesProposal',params).error.code,'FORBIDDEN');
+ s.tables.BillingAccess.find(x=>x.role==='accountant').scope_json={all_accounts:true};
+ const p=s.ok('accounting.salesProposal',{...params,accounting_date:'2027-01-02'});
+ assert.ok(p.review_reasons.includes('CHECK_RECOGNITION_AND_VAT_PERIOD'));
+ s.tables.InvoiceRows.find(x=>x.invoice_id===i.invoice.invoice_id).net_cents++;
+ assert.equal(s.rpc('accounting.salesProposal',params).error.code,'CONFLICT');
+});
