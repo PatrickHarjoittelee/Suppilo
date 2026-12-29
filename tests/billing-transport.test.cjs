@@ -35,10 +35,50 @@ test('normal unmatched transport has no fake balances, products or draft button 
   const section=html.slice(html.indexOf('let billingSummaryRequestSeq=0;'),html.indexOf('// ── Laskutus: luonnos + rivit'));
   vm.runInContext(section,env);
   await vm.runInContext("Promise.all([renderBillingSummary({spara_id:currentId}),renderReskontra(),renderBillingProducts(),renderBillingInvoices({spara_id:currentId})])",env);
-  for(const pane of panes.values()){
-    assert.match(pane.innerHTML,/Laskutuspalvelua ei ole vielä liitetty/);
+  for(const [id,pane] of panes){
+    if(id==='reskontra-body'){
+      assert.match(pane.innerHTML,/Tallenna tuotantolaskutuksen osoite/);
+      assert.doesNotMatch(pane.innerHTML,/Yhteenvedon haku epäonnistui/);
+    }else assert.match(pane.innerHTML,/Laskutuspalvelua ei ole vielä liitetty/);
     assert.doesNotMatch(pane.innerHTML,/Synteettinen Asiakas|Uusi laskuluonnos|Lisää tuote|Lataa CSV|Avoinna yhteensä/);
   }
+});
+test('Reskontra owner entry saves only a valid private Apps Script exec link and survives reload',async()=>{
+  const p=platform(), pane={innerHTML:''}, input={value:''}, toasts=[];
+  const panes=new Map([['reskontra-body',pane],['rk-prod-console-url',input]]);
+  const sample='https://script.google.com/macros/s/SYNTHETIC_ABC-123/exec';
+  function load(){
+    const env=freshClient();
+    Object.assign(env,{document:{getElementById:id=>panes.get(id)},localStorage:p.storage,esc:x=>String(x??''),showToast:(...a)=>toasts.push(a)});
+    vm.runInContext(html.slice(html.indexOf('let reskontraOpenDrafts=new Set()'),html.indexOf('// ── Laskutus: tuoterekisteri/hinnasto')),env);
+    return env;
+  }
+  let env=load();
+  await vm.runInContext('renderReskontra()',env);
+  assert.match(pane.innerHTML,/rk-prod-console-url/);
+  for(const url of ['','javascript:alert(1)','https://example.com/macros/s/ABC/exec','https://script.google.com.evil.example/macros/s/ABC/exec','https://script.google.com/macros/s/ABC/dev','https://script.google.com/macros/s/ABC/exec?url=x']){
+    input.value=url;vm.runInContext('saveReskontraProdUrl()',env);
+    assert.equal(p.map.size,0);
+  }
+  input.value=sample;
+  vm.runInContext('saveReskontraProdUrl()',env);
+  await vm.runInContext('renderReskontra()',env);
+  assert.equal(p.map.get('suppilo.billingProdConsoleUrl'),sample);
+  assert.match(pane.innerHTML,/Avaa tuotantolaskutus/);
+  assert.ok(pane.innerHTML.includes('href="'+sample+'"'));
+  assert.match(pane.innerHTML,/noopener noreferrer/);
+  assert.doesNotMatch(pane.innerHTML,/NOT_READY|Avoinna yhteensä|Synteettinen Asiakas/);
+  env=load();
+  await vm.runInContext('renderReskontra()',env);
+  assert.ok(pane.innerHTML.includes(sample));
+  p.map.set('suppilo.billingProdConsoleUrl','https://evil.example/exec');
+  await vm.runInContext('renderReskontra()',env);
+  assert.doesNotMatch(pane.innerHTML,/evil.example/);
+  assert.match(pane.innerHTML,/Tallenna tuotantolaskutuksen osoite/);
+  env.localStorage={getItem(){throw Error('disabled')},setItem(){throw Error('disabled')}};
+  await vm.runInContext('renderReskontra()',env);
+  input.value=sample;vm.runInContext('saveReskontraProdUrl()',env);
+  assert.match(toasts.at(-1)[0],/ei voitu tallentaa/);
 });
 test('HtmlService adapter passes only exact RPC envelope and preserves request ID',async()=>{
   const client=freshClient().billingClient;

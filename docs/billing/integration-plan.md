@@ -40,7 +40,7 @@ Aiempi omistajan yksityinen synteettinen fixture-työkirja on v1-rakenteen esime
 ### #203: selainmock ja autentikoitu transport erillään (28.12.2026)
 
 Normaali `crm.html` ei enää lataa tai aktivoi `billing-dev-fixture.js`:ää. Ilman
-palveluyhteyttä näkyy NOT_READY, ei testisaldoja, eikä laskuluonnoksen
+palveluyhteyttä asiakaskortti näyttää NOT_READY; Reskontra tarjoaa omistajan yksityisen tuotantonäkymän linkin/kytkentäkentän ilman testisaldoja, eikä laskuluonnoksen
 avauspainiketta näytetä. Eristetyn synteettisen testisivun ajuri voi ladata
 fixture-scriptin ja kutsua erikseen `activateBillingDevFixture()` (ei oikean
 CRM:n testaukseen). Myös tällöin kopio on uusi jokaisella aktivoinnilla.
