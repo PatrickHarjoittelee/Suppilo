@@ -24,4 +24,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Install locked TEST gateway runtime
+        run: npm ci --prefix billing/gateway --ignore-scripts --no-audit --fund=false
+      - name: Verify installed Google OAuth client surface (no network or credentials)
+        run: node -e "const {OAuth2Client}=require('./billing/gateway/node_modules/google-auth-library');const c=new OAuth2Client('synthetic.apps.googleusercontent.com');if(typeof c.verifyIdToken!=='function'||typeof c.getAccessToken!=='function')process.exit(1);"
       - run: node --test tests/billing-*.test.cjs
