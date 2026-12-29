@@ -97,7 +97,10 @@ CONFLICT transaction classification. Account + bank transaction ID is
 matched across sales, AP, intake, opening settlements and exception lanes
 (case/alias normalized); exact date/amount/reversal and known reference must
 match. A legitimately linked intake-bank proof and AP event is one duplicate,
-not two posted transactions. Multiple separate lanes or differing fields
+not two posted transactions. EXACT_DUPLICATE only means an existing source,
+not that the journal is posted or validated. Each match reports whether a
+TEST posting row is present; absent posting or incomplete sales allocation
+adds EXISTING_SOURCE_POSTING_REVIEW. Multiple separate lanes or differing fields
 block. Duplicate IDs within a statement are rejected.
 
 All new transactions require owner review; unmatched reference, outgoing

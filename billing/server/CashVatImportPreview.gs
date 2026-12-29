@@ -155,16 +155,20 @@ const BillingCashVatImportPreview_=(()=>{
  const bankKey=(a,b)=>a.external_account_key&&b.external_account_key&&String(a.external_account_key).toUpperCase()===String(b.external_account_key).toUpperCase()&&String(a.external_transaction_id).toUpperCase()===String(b.external_transaction_id).toUpperCase();
  function existingBank(t,key){
    const rows=[];
-   for(const p of t.Payments||[])if(bankKey(p,key))rows.push({lane:'SALES_PAYMENT',id:p.payment_id,amount:p.amount_cents,date:p.booking_date,value:p.value_date,ref:p.reference??null,refKnown:true,reversal:!!p.reverses_payment_id});
-   for(const p of t.CashVatPurchaseEvents||[])if(bankKey(p,key))rows.push({lane:'PURCHASE_PAYMENT',id:p.event_id,purchase_id:p.purchase_id,amount:-p.source_json.amount_cents,date:p.event_date,value:p.source_json.value_date,ref:p.source_json.reference??null,refKnown:true,reversal:p.event_type==='REVERSAL',evidence:p.evidence_sha256});
-   for(const p of t.CashVatExceptionEvidence||[])if(bankKey(p,key))rows.push({lane:'EXCEPTION_PAYMENT',id:p.evidence_id,amount:(p.evidence_kind==='RECOVERY'?1:-1)*p.payload_json.gross_cents,date:p.event_date,value:p.payload_json.value_date,ref:null,refKnown:false,reversal:false});
+   for(const p of t.Payments||[])if(bankKey(p,key)){
+     const allocations=(t.PaymentAllocations||[]).filter(a=>a.payment_id===p.payment_id),posting_entry_present=(t.CashVatBankEntries||[]).some(x=>x.payment_id===p.payment_id&&x.status==='POSTED_TEST');
+     const allocation_review_pending=allocations.reduce((n,a)=>safe(n+a.amount_cents),0)!==p.amount_cents||allocations.some(a=>!(t.CashVatEntries||[]).some(x=>x.event_id==='allocation:'+a.allocation_id&&x.status==='POSTED_TEST')&&!(t.CashVatOpeningSettlementEntries||[]).some(x=>x.proposal_json?.allocation_id===a.allocation_id&&x.status==='POSTED_TEST'));
+     rows.push({lane:'SALES_PAYMENT',id:p.payment_id,amount:p.amount_cents,date:p.booking_date,value:p.value_date,ref:p.reference??null,refKnown:true,reversal:!!p.reverses_payment_id,posting_entry_present,allocation_review_pending});
+   }
+   for(const p of t.CashVatPurchaseEvents||[])if(bankKey(p,key))rows.push({lane:'PURCHASE_PAYMENT',id:p.event_id,purchase_id:p.purchase_id,amount:-p.source_json.amount_cents,date:p.event_date,value:p.source_json.value_date,ref:p.source_json.reference??null,refKnown:true,reversal:p.event_type==='REVERSAL',evidence:p.evidence_sha256,posting_entry_present:(t.CashVatPurchaseEntries||[]).some(x=>x.event_id===p.event_id&&x.status==='POSTED_TEST')});
+   for(const p of t.CashVatExceptionEvidence||[])if(bankKey(p,key))rows.push({lane:'EXCEPTION_PAYMENT',id:p.evidence_id,amount:(p.evidence_kind==='RECOVERY'?1:-1)*p.payload_json.gross_cents,date:p.event_date,value:p.payload_json.value_date,ref:null,refKnown:false,reversal:false,posting_entry_present:(t.CashVatEntries||[]).some(x=>x.event_id==='exception:'+p.evidence_id&&x.status==='POSTED_TEST')});
    for(const p of t.CashVatOpeningSettlements||[])if(bankKey(p,key)){
      const item=(t.CashVatOpeningRegisters||[]).find(x=>x.opening_id===p.opening_id)?.source_json?.open_items?.find(x=>x.item_key===p.item_key);
-     rows.push({lane:'OPENING_SETTLEMENT',id:p.settlement_id,amount:item?(item.kind==='AR'?1:-1)*p.amount_cents:null,date:p.event_date,value:p.event_date,ref:null,refKnown:false,reversal:p.amount_cents<0});
+     rows.push({lane:'OPENING_SETTLEMENT',id:p.settlement_id,amount:item?(item.kind==='AR'?1:-1)*p.amount_cents:null,date:p.event_date,value:p.event_date,ref:null,refKnown:false,reversal:p.amount_cents<0,posting_entry_present:(t.CashVatOpeningSettlementEntries||[]).some(x=>x.settlement_id===p.settlement_id&&x.status==='POSTED_TEST')});
    }
    for(const p of t.CashPurchaseIntakeBank||[])if(bankKey(p,key)){
-     const linked=(t.CashPurchaseIntake||[]).find(x=>x.intake_id===p.intake_id);
-     rows.push({lane:'INTAKE_BANK_PROOF',id:p.bank_match_id,purchase_id:linked?.purchase_id??null,amount:-p.amount_cents,date:p.booking_date,value:p.evidence_json.value_date,ref:p.evidence_json.reference??null,refKnown:true,reversal:false,evidence:p.evidence_sha256});
+     const linked=(t.CashPurchaseIntake||[]).find(x=>x.intake_id===p.intake_id),event=(t.CashVatPurchaseEvents||[]).find(x=>bankKey(x,p)&&x.purchase_id===linked?.purchase_id);
+     rows.push({lane:'INTAKE_BANK_PROOF',id:p.bank_match_id,purchase_id:linked?.purchase_id??null,amount:-p.amount_cents,date:p.booking_date,value:p.evidence_json.value_date,ref:p.evidence_json.reference??null,refKnown:true,reversal:false,evidence:p.evidence_sha256,posting_entry_present:!!event&&(t.CashVatPurchaseEntries||[]).some(x=>x.event_id===event.event_id&&x.status==='POSTED_TEST')});
    }
    return rows;
  }
@@ -186,13 +190,14 @@ const BillingCashVatImportPreview_=(()=>{
      const conflict=matches.length>0&&(!exact||(matches.length>1&&!linkedPair));
      const status=conflict?'CONFLICT':matches.length?'EXACT_DUPLICATE':'NEW_REVIEW';
      if(conflict)reasons.push('EXISTING_BANK_SOURCE_CONFLICT');
+     if(status==='EXACT_DUPLICATE'&&matches.some(x=>!x.posting_entry_present||x.allocation_review_pending))reasons.push('EXISTING_SOURCE_POSTING_REVIEW');
      if(r.booking_date!==r.value_date)reasons.push('BOOKING_VALUE_DATE_REVIEW');
      if(r.booking_date<cutoff)reasons.push('BEFORE_TRANSITION_REVIEW');
      if(r.reversal_indicator)reasons.push('REVERSAL_LINEAGE_REVIEW');
      if(r.amount_cents<0)reasons.push('OUTGOING_AP_OR_REFUND_REVIEW');
      if(r.amount_cents>0&&!r.reference)reasons.push('UNMATCHED_REFERENCE_REVIEW');
      if(r.unstructured_reference_present)reasons.push('UNSTRUCTURED_REFERENCE_REVIEW');
-     const source={...key,...r};result.push({...source,status,review_reasons:reasons,matches:matches.map(x=>({lane:x.lane,id:x.id})),source_hash:e.hash(canonical(source))});
+     const source={...key,...r};result.push({...source,status,review_reasons:reasons,matches:matches.map(x=>({lane:x.lane,id:x.id,posting_entry_present:x.posting_entry_present===true,...(x.allocation_review_pending?{allocation_review_pending:true}:{})})),source_hash:e.hash(canonical(source))});
    }
    const movement_cents=result.reduce((n,r)=>safe(n+r.amount_cents),0),expectedClosing=safe(s.opening_balance_cents+movement_cents),difference=safe(s.closing_balance_cents-expectedClosing);
    const blockers=[];if(difference!==0)blockers.push('STATEMENT_BALANCE_MISMATCH');if(result.some(r=>r.status==='CONFLICT'))blockers.push('BANK_SOURCE_CONFLICT');
