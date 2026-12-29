@@ -4,7 +4,7 @@ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),cryp
 const root=path.join(__dirname,'..');
 const files=['Schema.gs','Core.gs','Sheets.gs'].map(n=>fs.readFileSync(path.join(root,'billing/server',n),'utf8')).join('\n');
 const ctx=vm.createContext({});
-const api=vm.runInContext(files+'\n;({schema:BILLING_SCHEMA_,core:BillingCore_,validate:billingValidateTables_,cell:billingCell_,crm:billingCrmRead_,config:billingConfig_})',ctx);
+const api=vm.runInContext(files+'\n;({schema:BILLING_SCHEMA_,core:BillingCore_,defs:billingTableDefs_,validate:billingValidateTables_,cell:billingCell_,crm:billingCrmRead_,config:billingConfig_})',ctx);
 const clone=x=>JSON.parse(JSON.stringify(x));
 const account={spara_id:'ID99990001',yritys_nimi:'Synteettinen Asiakas Oy',y_tunnus:'TEST-ONLY',osoite:'Testikatu 1',postinumero:'00000',kaupunki:'Testikaupunki'};
 const seller={name:'Synteettinen Myyjä Oy',tax_id:'TEST-ONLY',address:'Testikatu 2',postal_code:'00000',city:'Testikaupunki',country:'FI'};
@@ -20,7 +20,7 @@ function setup(){
    lock:f=>{if(locked)throw Object.assign(Error('lukko'),{billingCode:'LOCK_TIMEOUT',retryable:true});locked=true;try{return f();}finally{locked=false;}},
    load:()=>clone(t),commit:next=>{
     api.validate(next);++commits;if(commits===failAt&&!failAfter)throw Object.assign(Error('katkos'),{billingCode:'UNKNOWN_OUTCOME'});
-    t=Object.fromEntries(Object.entries(api.schema.tables).map(([n,def])=>[n,next[n].map(r=>Object.fromEntries(def.columns.map(k=>[k,clone(r[k]??null)])))]));
+    t=Object.fromEntries(Object.entries(api.defs(next)).map(([n,def])=>[n,next[n].map(r=>Object.fromEntries(def.columns.map(k=>[k,clone(r[k]??null)])))]));
     if(commits===failAt&&failAfter)throw Object.assign(Error('katkos'),{billingCode:'UNKNOWN_OUTCOME'});
    },crm:{getCrmAccount:id=>id===a.spara_id?a:null,getCrmContact:()=>null,getCrmDeal:()=>null}};
  const rpc=(method,params,request_id=crypto.randomUUID())=>clone(api.core.serve({api_version:1,method,params,request_id},e));
@@ -166,4 +166,44 @@ test('accounting proposal fails safely on missing mapping, locked period, draft,
  assert.ok(p.review_reasons.includes('CHECK_RECOGNITION_AND_VAT_PERIOD'));
  s.tables.InvoiceRows.find(x=>x.invoice_id===i.invoice.invoice_id).net_cents++;
  assert.equal(s.rpc('accounting.salesProposal',params).error.code,'CONFLICT');
+});
+
+test('explicit TEST journal approval is atomic, idempotent and nets revenue on full and partial credits',()=>{
+ const s=setup();configureLedger(s);
+ s.tables.Settings.push({key:'accounting_journal_test_enabled',value_json:true,version:1});s.tables.JournalEntries=[];
+ const i=s.issue(s.draft([{...line,unit_net_cents:10000}]));
+ const params=proposalParams(i),proposal=s.ok('accounting.salesProposal',params),req=crypto.randomUUID();
+ const postParams={...params,fingerprint:proposal.fingerprint,confirm_post:true,review_reason:'Testikirjanpitäjä tarkisti'};
+ assert.equal(s.rpc('accounting.approveSalesProposal',{...postParams,confirm_post:false}).error.code,'VALIDATION');
+ assert.equal(s.rpc('accounting.approveSalesProposal',{...postParams,fingerprint:'invalid'}).error.code,'CONFLICT');
+ s.fail(1,true);assert.equal(s.rpc('accounting.approveSalesProposal',postParams,req).error.code,'UNKNOWN_OUTCOME');
+ const j=s.ok('accounting.approveSalesProposal',postParams,req);
+ assert.equal(j.journal.status,'POSTED_TEST');assert.equal(s.tables.JournalEntries.length,1);
+ assert.equal(s.ok('accounting.approveSalesProposal',postParams).duplicate,true);assert.equal(s.tables.JournalEntries.length,1);
+ const credit=amount=>s.issue(s.ok('invoices.creditDraft',{original_invoice_id:i.invoice.invoice_id,rows:[{original_row_id:i.rows[0].row_id,quantity_milli:1000,unit_net_cents:amount}],reason:'Testi'}));
+ const book=c=>{const p=proposalParams(c),pr=s.ok('accounting.salesProposal',p);return s.ok('accounting.approveSalesProposal',{...p,fingerprint:pr.fingerprint,confirm_post:true,review_reason:'Testi tarkistettu'});};
+ const turnover=()=>s.tables.JournalEntries.flatMap(x=>x.proposal_json.lines).filter(l=>l.role==='sales_income').reduce((n,l)=>n+l.credit_cents-l.debit_cents,0);
+ assert.equal(turnover(),10000);book(credit(4000));assert.equal(turnover(),6000);book(credit(6000));assert.equal(turnover(),0);
+ assert.equal(s.tables.JournalEntries.length,3);assert.equal(s.tables.AuditLog.filter(a=>a.action==='POST_TEST').length,3);
+ assert.equal(s.ok('invoices.get',{invoice_id:i.invoice.invoice_id}).balance,0);
+ const d=s.draft();assert.equal(s.rpc('accounting.approveSalesProposal',{...postParams,invoice_id:d.invoice.invoice_id}).error.code,'CONFLICT');
+});
+
+test('journal requires prior original, respects month boundaries and has no PROD activation',()=>{
+ const s=setup();configureLedger(s);
+ s.tables.Settings.find(x=>x.key==='accounting_sales_v1').value_json.periods.push({period_id:'TEST-FEB',starts_on:'2027-02-01',ends_before:'2027-03-01',status:'OPEN'});
+ s.tables.Settings.push({key:'accounting_journal_test_enabled',value_json:true,version:1});s.tables.JournalEntries=[];
+ const orig=s.issue(s.draft([{...line,unit_net_cents:10000}]));
+ const credit=s.issue(s.ok('invoices.creditDraft',{original_invoice_id:orig.invoice.invoice_id,rows:[{original_row_id:orig.rows[0].row_id,quantity_milli:1000,unit_net_cents:10000}],reason:'Testi'}));
+ const accept=(i,date,period)=>{const pp={invoice_id:i.invoice.invoice_id,accounting_date:date,period_id:period},p=s.ok('accounting.salesProposal',pp);return {...pp,fingerprint:p.fingerprint,confirm_post:true,review_reason:'Testikirjanpitäjä varmisti kirjaus- ja verokauden'};};
+ const cp=accept(credit,'2027-02-01','TEST-FEB');
+ assert.equal(s.rpc('accounting.approveSalesProposal',cp).error.code,'VALIDATION');
+ s.ok('accounting.approveSalesProposal',accept(orig,'2027-01-01','TEST-JAN'));
+ s.ok('accounting.approveSalesProposal',cp);
+ const revenue=period=>s.tables.JournalEntries.filter(j=>j.period_id===period).flatMap(j=>j.proposal_json.lines).filter(l=>l.role==='sales_income').reduce((n,l)=>n+l.credit_cents-l.debit_cents,0);
+ assert.equal(revenue('TEST-JAN'),10000);assert.equal(revenue('TEST-FEB'),-10000);
+ s.tables.Settings.find(x=>x.key==='environment').value_json='PROD';
+ s.tables.Settings.push({key:'manual_pdf_enabled',value_json:true,version:1});s.e.mode='PROD';s.e.owner=s.e.actor;
+ assert.equal(s.rpc('accounting.approveSalesProposal',cp).error.code,'NOT_READY');
+ assert.equal(s.tables.JournalEntries.length,2);
 });

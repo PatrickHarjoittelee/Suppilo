@@ -51,3 +51,42 @@ Fivaldi-vientiä. Tilikartta ja tositteen jäljitettävyys: [Kirjanpitolaki 2 lu
 TEST: 10000 senttiä netto, 2550 ALV, 12550 saatava; osahyvitys 40 % ja loppuhyvitys
 60 % tuottavat vastakkaiset, tasapainoiset rivit. Kirjaus ei muokkaa laskun
 summaa tai reskontrasaldoa; reskontra laskee hyvitysten vaikutuksen kuten ennen.
+
+## Toinen osa: hyväksytty pääkirjatapahtuma, vain TEST
+
+`accounting.approveSalesProposal` on nimenomaisesti vain eristetyn TESTin
+kirjanpitäjälle, ei tuotantokäyttöön. Parametrit ovat ehdotuksen samat
+`invoice_id, accounting_date, period_id` sekä `fingerprint, confirm_post: true,
+review_reason`. Palvelin muodostaa ehdotuksen uudestaan lukon sisällä, ei
+luota selaimen riveihin. Muuttunut sormenjälki tai lukittu kausi estää viennin.
+Hyvitys vaatii ennestään kirjatun alkuperäisen laskun ja samat tilit.
+JournalEntries sisältää lähde-ID:n ja muuttumattoman tiivisteen, ehdotuksen
+snapshotin (tilit, päivät, kausi, senttirivit), hyväksyjän ja perustelun.
+Testivienti on `POSTED_TEST` eikä virallinen kirjanpitokirjaus. Atominen
+Sheets batchUpdate sisältää journal-rivin, audit-tapahtuman ja operaation;
+uusinta samalla pyyntötunnuksella palauttaa saman tuloksen, myös uusi
+pyyntötunniste samalla lähdeavaimella palauttaa olemassa olevan kirjauksen
+jos sormenjälki täsmää. Eri ehdotus samalle lähteelle estetään.
+
+### Erillinen, luvitettu TEST-siirtymä
+
+1. Tee ensin suojattu varmuuskopio erillisestä synteettisestä laskutustyökirjasta.
+2. Käytä päivitettyä TEST-projektia, omistaja asettaa yksityisen script
+   propertyn `BILLING_TEST_JOURNAL_SETUP_ENABLED=true`. Suorita editorissa
+   `setupBillingJournalTest`; se tarkistaa TESTin omistajuuden ja v1-taulut,
+   lisää vain tyhjän JournalEntries-taulun ja palauttaa lipun falseen.
+   Uusinta ei poista tai alusta historiallisia rivejä. Validoi otsikot.
+3. Lisää synteettiseen Settingsiin `accounting_sales_v1` yllä olevalla
+   testikartalla ja `accounting_journal_test_enabled=true`. Älä käytä
+   oikeita asiakas-, lasku- tai tilikarttatietoja.
+4. Muodosta ehdotus ja hyväksy synteettinen lasku sekä hyvitykset. Tarkista
+   saldo, AuditLog ja JournalEntries. Testaa saman pyyntötunnisteen uusinta.
+   Saadaksesi kuittauksen pysy samassa pyyntötunnisteessa.
+5. Sulje testilippu, kun testi on valmis. Säilytä testihistoria. V1-taulut,
+   myös vanha tuotantotyökirja, eivät vaadi siirtymää tämän koodin takia.
+
+Tuotannon hyväksyntä, tilikausikohtainen tilikartta, avaussaldot,
+oikaisut, pääkirjaraportti, tiliöinnin UI, tositenumerointi ja tuotannon
+seurantamalli tehdään erillisellä hyväksytyllä käyttöönotolla. Älä kopioi
+TEST-tietoja tuotantoon. Myyntituotto lasketaan nettotilin kreditistä
+vähennettynä debetillä samassa kirjanpitokaudessa, ei brutosta tai ALV:sta.
