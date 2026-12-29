@@ -37,7 +37,8 @@ nykyinen billingRpc ja sen ScriptLock / Operations / AuditLog.
   pyyntötunnisteella. Ostojen ja kirjanpidon tarkistus-/lukutoiminnot ovat
   käytettävissä moottorin valmiuden mukaan; niistä ei avata kirjoituksia.
   Maksut, omaisuustapahtumat, laskun lähetys, PDF-arkistointi,
-  automaattinen toistuvaislaskutus, CSV-viennin luonti, tosite-/pankkitiedoston
+  automaattinen toistuvaislaskutus, sopimus-, toimitus- ja CSV-vientipaketit,
+  tosite-/pankkitiedoston
   esikatselutuonti ja kirjanpidon kirjaukset estetään tällä rajapinnalla.
 - Testiasiakkaan tunniste on varattu synteettinen ID99990001, yritystiedot
   Synteettinen Asiakas Oy / TEST-ONLY / Testikatu 1 / 00000 /
@@ -45,7 +46,15 @@ nykyinen billingRpc ja sen ScriptLock / Operations / AuditLog.
   tilausviitteitä, maksutilejä tai tiedostoviitteitä. Vastaanottaja voi
   olla vain testiosoite .invalid-päätteellä. Rajoitus ei ole yleinen
   henkilötietojen tunnistus: **käytä ainoastaan keinotekoista aineistoa**,
-  myös laskurivien ja syiden vapaissa teksteissä.
+  myös laskurivien ja syiden vapaissa teksteissä. Tuotteen nimen, SKU:n,
+  kuvauksen, laskurivin selitteen ja hyvitys-/hylkäys-/riitasyyn pitää alkaa
+  TEST- tai Synteettinen-etuliitteellä. Tilausviite alkaa TEST-. Haku sallii
+  vain Synteettinen, Synteettinen Asiakas Oy tai ID99990001 (kirjainkoosta riippumatta).
+- Google-vastaus tarkistetaan ennen Apps Scriptistä poistumista ja uudelleen
+  gatewaylla: asiakkaat, laskut, myyjä/ostaja, testinumerointi, merkitty riviteksti,
+  tuotteet ja palautusoperaation COMMITTED-tulos. Yksikin epäkelpo tai
+  sekoittunut tietue estää koko vastauksen. Tämä ei korvaa aidosti erillistä
+  testiympäristöä eikä voi todentaa aggregoitujen rahasummien alkuperää.
 - Google-vastaus tarkistetaan TEST-wrapperin ja alkuperäisen RPC-kuoren
   osalta. Aikakatkaisun/katkenneen yhteyden jälkeen kirjoitus voi jo olla
   tallennettu. Gateway ei lähetä automaattisesti uudelleen eikä luo

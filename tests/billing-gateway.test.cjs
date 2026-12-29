@@ -2,7 +2,8 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),crypto=require('node:crypto');
-const {READ,WRITES,SALES_WRITES,BUYER,validate}=require('../billing/gateway/policy.js');
+const {READ,WRITES,SALES_WRITES,BUYER,SELLER,validate,validateResponse}=require('../billing/gateway/policy.js');
+const {scriptWrapper,createSyntheticGatewayCore}=require('./helpers/billing-gateway-fixture.cjs');
 const {createBillingGateway,MAX_BODY_BYTES,RPC_PATH}=require('../billing/gateway/http.cjs');
 const {createGoogleScriptsRun,createGoogleRuntime}=require('../billing/gateway/google.cjs');
 const {configuration}=require('../billing/gateway/index.cjs');
@@ -10,7 +11,25 @@ const origin='https://crm.example.invalid',audience='TEST-GIS.apps.googleusercon
 const token='valid.jwt.test',rid=()=>crypto.randomUUID();
 const claims=(extra={})=>({aud:audience,iss:'https://accounts.google.com',sub:subject,exp:Math.floor(Date.now()/1000)+3600,...extra});
 const req=(method='reskontra.summary',params={},request_id=rid())=>({api_version:1,method,request_id,params});
-const wrap=(r,data={fixture:true})=>({environment:'TEST',response:{api_version:1,request_id:r.request_id,ok:true,data}});
+const accountData={spara_id:'ID99990001',yritys_nimi:BUYER.name,juridinen_yhtio:BUYER.name,y_tunnus:BUYER.tax_id,osoite:BUYER.address,postinumero:BUYER.postal_code,kaupunki:BUYER.city};
+const sampleInvoice=(state='ISSUED')=>({invoice_id:'synthetic-invoice',account_id:'ID99990001',kind:'INVOICE',currency:'EUR',state,invoice_number:state==='ISSUED'?'TEST-900001':null,buyer_snapshot_json:BUYER,seller_snapshot_json:SELLER,recipient_snapshot_json:null});
+const sampleInvoiceResult=(state='ISSUED')=>({invoice:sampleInvoice(state),rows:[{invoice_id:'synthetic-invoice',description:'TEST-rivi'}],version:2,totals:{}});
+const sampleProduct={product_id:'synthetic-product',sku:'TEST-SKU',name:'TEST-tuote',description:'TEST-selite'};
+const goodData=r=>{
+  if(r.method==='accounts.get')return accountData;
+  if(r.method==='accounts.search')return {items:[{account_id:'ID99990001',name:BUYER.name,tax_id:BUYER.tax_id}]};
+  if(r.method==='invoices.list')return {items:[sampleInvoice()],next_cursor:null};
+  if(r.method==='invoices.preview')return {snapshot:sampleInvoiceResult('DRAFT'),totals:{},draft_label:'LUONNOS',validation:[]};
+  if(['invoices.createDraft','invoices.updateDraft','invoices.creditDraft'].includes(r.method))return sampleInvoiceResult('DRAFT');
+  if(r.method==='invoices.abandonDraft')return sampleInvoiceResult('ABANDONED');
+  if(r.method.startsWith('invoices.')&&r.method!=='invoices.reminderCheck')return sampleInvoiceResult();
+  if(r.method==='products.list')return {items:[sampleProduct],next_cursor:null};
+  if(r.method==='products.save')return {product:sampleProduct};
+  if(r.method==='operations.get')return {request_id:r.params.request_id,state:'COMMITTED',result:sampleInvoiceResult()};
+  if(r.method==='operations.cancelUnseen')return {request_id:r.params.request_id,state:'FAILED_SAFE'};
+  return {fixture:true};
+};
+const wrap=(r,data=goodData(r))=>({environment:'TEST',response:{api_version:1,request_id:r.request_id,ok:true,data}});
 const failure=(r,code)=>({environment:'TEST',response:{api_version:1,request_id:r.request_id,ok:false,error:{code,message:'TEST engine error',field_errors:[],retryable:false}}});
 const clone=x=>JSON.parse(JSON.stringify(x));
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -100,7 +119,7 @@ test('first-stage allowlist matches client read methods and only selected synthe
   for(const method of READ)assert.ok(readSource.includes("'"+method+"'"),method);
   const s=await start(t);
   const blocked=['dispatches.send','pdf.archive','subscriptions.generateDue','contracts.save','payments.import',
-    'payments.allocate','exports.create','accounting.approveSalesProposal','accounting.recordCashVatPurchase',
+    'payments.allocate','exports.create','exports.get','dispatches.get','contracts.list','accounting.approveSalesProposal','accounting.recordCashVatPurchase',
     'accounting.approveCashVatEvent','accounting.reviewCashVatMonth','accounting.previewCashVatBankStatement',
     'accounting.previewCashVatOpeningImport','runBillingSmokeTest','billingRpc','setupBillingProduction_'];
   for(const method of blocked){
@@ -111,14 +130,18 @@ test('first-stage allowlist matches client read methods and only selected synthe
   const original=rid();
   const bad=await s.post(req('operations.cancelUnseen',{request_id:original,method:'payments.import',confirm_cancel_unseen:true}));
   assert.equal(bad.body.error.code,'FORBIDDEN');assert.equal(s.calls.length,0);
-  for(const method of SALES_WRITES)assert.equal(validate(req(method,{})),null);
+  for(const [method,params] of [['products.save',{product:sampleProduct}],['invoices.createDraft',{rows:[{description:'TEST-rivi'}]}],
+    ['invoices.updateDraft',{rows:[{description:'Synteettinen rivi'}]}],['invoices.issue',{}],
+    ['invoices.creditDraft',{reason:'TEST-hyvitys'}],['invoices.abandonDraft',{reason:'TEST-hylkäys'}],['invoices.setDispute',{reason:'TEST-riita'}]]){
+    assert.ok(SALES_WRITES.includes(method));assert.equal(validate(req(method,params)),null);
+  }
   const cancel=req('operations.cancelUnseen',{request_id:original,method:'invoices.issue',confirm_cancel_unseen:true});
   assert.equal((await s.post(cancel)).body.ok,true);assert.deepEqual(s.calls,[cancel]);
 });
 test('synthetic customer selection and fixture snapshot only; no real recipient or references',async t=>{
   const s=await start(t);
   for(const bad of [
-    req('accounts.search',{query:'Real company'}),
+    req('accounts.search',{query:'Real company'}),req('accounts.search',{query:'oy'}),req('accounts.search',{query:'synt'}),req('accounts.search',{query:'test-only'}),
     req('accounts.get',{account_id:'ID12345678'}),
     req('invoices.createDraft',{account_id:'ID99990002'}),
     req('invoices.updateDraft',{patch:{buyer_snapshot_json:{...BUYER,tax_id:'1234567-8'}}}),
@@ -134,6 +157,67 @@ test('synthetic customer selection and fixture snapshot only; no real recipient 
     assert.equal((await s.post(good)).body.ok,true);
   }
   assert.equal(s.calls.length,3);
+  for(const query of ['synteettinen','SYNTEETTINEN ASIAKAS OY','id99990001'])assert.equal((await s.post(req('accounts.search',{query}))).body.ok,true);
+});
+test('synthetic free text is enforced on selected sales writes',async t=>{
+  const s=await start(t);
+  for(const body of [
+    req('products.save',{product:{...sampleProduct,sku:'REAL-SKU'}}),
+    req('products.save',{product:{...sampleProduct,name:'Unmarked product'}}),
+    req('products.save',{product:{...sampleProduct,description:'Unmarked description'}}),
+    req('invoices.createDraft',{account_id:'ID99990001',rows:[{description:'Real service'}]}),
+    req('invoices.updateDraft',{rows:[{description:'No marker'}]}),
+    req('invoices.creditDraft',{reason:'Unmarked reason'}),
+    req('invoices.abandonDraft',{reason:'Unmarked reason'}),
+    req('invoices.setDispute',{reason:'Unmarked reason'}),
+    req('invoices.updateDraft',{patch:{order_ref:'Synteettinen viite'}})
+  ])assert.equal((await s.post(body)).body.error.code,'FORBIDDEN');
+  assert.equal(s.calls.length,0);
+  assert.equal((await s.post(req('products.save',{product:sampleProduct}))).body.ok,true);
+  assert.equal((await s.post(req('invoices.createDraft',{rows:[{description:'TEST-rivi'}]}))).body.ok,true);
+  assert.equal((await s.post(req('invoices.creditDraft',{reason:'Synteettinen hyvityssyy'}))).body.ok,true);
+});
+test('mixed account/invoice data is rejected at both boundaries, write and recovery cannot be cleared',async t=>{
+  let reply;
+  const s=await start(t,{runScript:async()=>reply});
+  const w=scriptWrapper(()=>reply.response);
+  const realAccount={...accountData,spara_id:'REAL-ID',yritys_nimi:'DO_NOT_LEAK'};
+  const wrongBuyer={...BUYER,name:'DO_NOT_LEAK'};
+  const badInvoice={...sampleInvoice(),invoice_number:'SP-7300000',buyer_snapshot_json:wrongBuyer};
+  const realSeller={...SELLER,tax_id:'1234567-8'};
+  const badCases=[
+    [req('accounts.get',{account_id:'ID99990001'}),realAccount],
+    [req('accounts.get',{account_id:'ID99990001'}),{...accountData,private_note:'DO_NOT_LEAK'}],
+    [req('accounts.search',{query:'Synteettinen'}),{items:[...goodData(req('accounts.search')).items,{account_id:'REAL-ID',name:'DO_NOT_LEAK',tax_id:'1234567-8'}]}],
+    [req('invoices.list'),{items:[sampleInvoice(),badInvoice],next_cursor:null}],
+    [req('invoices.get'),{...sampleInvoiceResult(),invoice:badInvoice}],
+    [req('invoices.get'),{...sampleInvoiceResult(),invoice:{...sampleInvoice(),seller_snapshot_json:realSeller}}],
+    [req('invoices.get'),{...sampleInvoiceResult(),rows:[{invoice_id:'synthetic-invoice',description:'DO_NOT_LEAK'}]}],
+    [req('invoices.get'),{...sampleInvoiceResult(),dispatches:[{archive_id:'DO_NOT_LEAK'}]}],
+    [req('invoices.preview'),{snapshot:{...sampleInvoiceResult(),invoice:badInvoice},totals:{},draft_label:null,validation:[]}],
+    [req('invoices.createDraft',{rows:[{description:'TEST-rivi'}]}),{...sampleInvoiceResult(),invoice:badInvoice}],
+    [req('invoices.updateDraft'),{...sampleInvoiceResult(),invoice:badInvoice}],
+    [req('invoices.issue'),{...sampleInvoiceResult(),invoice:badInvoice}],
+    [req('invoices.creditDraft',{reason:'TEST-hyvitys'}),{...sampleInvoiceResult(),invoice:badInvoice}],
+    [req('products.save',{product:sampleProduct}),{product:{...sampleProduct,name:'DO_NOT_LEAK'}}],
+    [req('operations.get',{request_id:rid()}),{request_id:'wrong',state:'COMMITTED',result:{...sampleInvoiceResult(),invoice:badInvoice}}],
+    [req('accounting.cashVatInvoicePreview'),{invoice_number:'SP-7300000',details:'DO_NOT_LEAK'}]
+  ];
+  for(const [request,data] of badCases){
+    reply=wrap(request,data);
+    assert.equal(validateResponse(request,reply.response),false,request.method);
+    assert.deepEqual(w.run(request),{environment:'REFUSED'},request.method);
+    const res=await s.post(request);
+    assert.equal(res.status,502,request.method);
+    assert.equal(res.body.request_id,request.request_id);
+    assert.equal(res.body.error.code,WRITES.includes(request.method)?'UNKNOWN_OUTCOME':'NOT_READY');
+    assert.doesNotMatch(JSON.stringify(res.body),/DO_NOT_LEAK|SP-7300000|1234567-8/);
+  }
+  const lookup=req('operations.get',{request_id:rid()});
+  reply=wrap(lookup,{request_id:lookup.params.request_id,state:'COMMITTED',result:{...sampleInvoiceResult(),invoice:badInvoice}});
+  assert.equal((await s.post(lookup)).body.error.code,'NOT_READY');
+  const write=req('invoices.issue');
+  reply=wrap(write);assert.equal((await s.post(write)).body.ok,true);
 });
 test('a timeout is explicit unknown only for mutations; no retry or replacement ID in gateway',async t=>{
   const sent=[];
@@ -160,7 +244,7 @@ test('upstream response marker, version, ID and envelope checked; invalid writes
   }
   reply=failure(r,'CONFLICT');
   const x=await s.post(r);assert.equal(x.status,200);assert.equal(x.body.error.code,'CONFLICT');
-  reply=wrap(r,{invoice_number:'TEST-900001'});
+  reply=wrap(r);
   assert.deepEqual((await s.post(r)).body,reply.response);
 });
 test('fixed Google scripts.run adapter uses private server token, deployed function and rejects uncertain operations',async ()=>{
@@ -225,17 +309,6 @@ test('startup fails closed without TEST switch, distinct OAuth clients and priva
     assert.throws(()=>configuration({...e,...patch}),{message:/TEST/});
   }
 });
-function scriptWrapper(billingRpc){
-  const owner='synthetic@example.invalid';
-  const props={BILLING_GATEWAY_TEST_ENABLED:'true',BILLING_ENVIRONMENT:'TEST',BILLING_DELIVERY_ENABLED:'false',BILLING_TEST_OWNER:owner};
-  let active=owner,effective=owner;
-  const ctx=vm.createContext({PropertiesService:{getScriptProperties:()=>({getProperty:k=>props[k]})},
-    Session:{getActiveUser:()=>({getEmail:()=>active}),getEffectiveUser:()=>({getEmail:()=>effective})},
-    billingError_:(code,message,r)=>({api_version:1,request_id:r?.request_id??null,ok:false,error:{code,message}}),billingRpc});
-  const code=['policy.js','GatewayTest.gs'].map(n=>fs.readFileSync(path.join(__dirname,'../billing/gateway',n),'utf8')).join('\n');
-  const api=vm.runInContext(code+'\n;({run:billingGatewayTestRpc,policy:BillingGatewayPolicy_})',ctx);
-  return {run:r=>clone(api.run(r)),policy:api.policy,props,setActive:v=>active=v,setEffective:v=>effective=v};
-}
 test('Apps Script wrapper independently refuses PROD, disabled mode, wrong owner and non-allowlisted calls before billingRpc',()=>{
   const calls=[],w=scriptWrapper(r=>{calls.push(clone(r));return wrap(r).response;});
   const r=req();
@@ -255,19 +328,7 @@ test('Apps Script wrapper independently refuses PROD, disabled mode, wrong owner
   assert.deepEqual(clone(w.policy.READ),READ);assert.deepEqual(clone(w.policy.WRITES),WRITES);
 });
 test('HTTP + actual shared policy and Apps Script wrapper + actual core: lost issue response, status/replay, one TEST number',async t=>{
-  const source=['Schema.gs','Core.gs'].map(n=>fs.readFileSync(path.join(__dirname,'../billing/server',n),'utf8')).join('\n');
-  const api=vm.runInContext(source+'\n;({schema:BILLING_SCHEMA_,core:BillingCore_})',vm.createContext({}));
-  let tables=Object.fromEntries(Object.keys(api.schema.tables).map(n=>[n,[]]));
-  const actor='synthetic@example.invalid';
-  const settings={environment:'TEST',delivery_enabled:false,next_invoice_number:900001,invoice_prefix:'TEST-',payment_term_days:14,
-    allowed_tax_rates:{FI_STANDARD:2550},seller:{name:'Synteettinen Myyjä Oy',tax_id:'TEST-ONLY',address:'Testikatu 2',postal_code:'00000',city:'Testikaupunki',country:'FI'}};
-  tables.Settings=Object.entries(settings).map(([key,value_json])=>({key,value_json,version:1}));
-  tables.BillingAccess=['viewer','editor','approver','accountant'].map(role=>({identity:actor,role,scope_json:{all_accounts:true},status:'ACTIVE'}));
-  const synthetic={spara_id:'ID99990001',yritys_nimi:BUYER.name,y_tunnus:BUYER.tax_id,osoite:BUYER.address,postinumero:BUYER.postal_code,kaupunki:BUYER.city};
-  const e={mode:'TEST',actor,owner:actor,uuid:crypto.randomUUID,hash:s=>crypto.createHash('sha256').update(s).digest('hex'),
-    now:()=> '2027-01-01T10:00:00Z',today:()=> '2027-01-01',lock:f=>f(),load:()=>clone(tables),commit:next=>{tables=clone(next);},
-    crm:{getCrmAccount:id=>id===synthetic.spara_id?synthetic:null,getCrmContact:()=>null,getCrmDeal:()=>null,searchAccounts:()=>[synthetic]}};
-  const w=scriptWrapper(r=>api.core.serve(r,e));
+  const core=createSyntheticGatewayCore(),w=core.wrapper,synthetic=core.synthetic;
   let lost=false;
   const calls=[];
   const s=await start(t,{runScript:async r=>{
@@ -283,13 +344,13 @@ test('HTTP + actual shared policy and Apps Script wrapper + actual core: lost is
   assert.equal(prepared.ok,true,JSON.stringify(prepared));
   const issue=req('invoices.issue',{invoice_id:prepared.data.invoice.invoice_id,expected_version:prepared.data.version});
   assert.equal((await s.post(issue)).body.error.code,'UNKNOWN_OUTCOME');
-  assert.equal(tables.Invoices[0].invoice_number,'TEST-900001');
+  assert.equal(core.tables.Invoices[0].invoice_number,'TEST-900001');
   const status=(await s.post(req('operations.get',{request_id:issue.request_id}))).body;
   assert.equal(status.ok,true,JSON.stringify(status));assert.equal(status.data.state,'COMMITTED');
   const replay=(await s.post(issue)).body;
   assert.equal(replay.ok,true);assert.deepEqual(replay.data,status.data.result);
-  assert.equal(replay.data.invoice.gross_cents,12550);assert.equal(tables.Invoices.length,1);
-  assert.equal(tables.Settings.find(x=>x.key==='next_invoice_number').value_json,900002);
-  assert.equal(tables.AuditLog.filter(x=>x.action==='ISSUE').length,1);
+  assert.equal(replay.data.invoice.gross_cents,12550);assert.equal(core.tables.Invoices.length,1);
+  assert.equal(core.tables.Settings.find(x=>x.key==='next_invoice_number').value_json,900002);
+  assert.equal(core.tables.AuditLog.filter(x=>x.action==='ISSUE').length,1);
   assert.deepEqual(calls.filter(x=>x.method==='invoices.issue'),[issue,issue]);
 });

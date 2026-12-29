@@ -18,6 +18,8 @@ function billingGatewayTestRpc(request) {
     if(error)return {environment:'TEST',response:billingError_(error.code,error.message,request)};
     // billingRpc retains the existing isolated TEST workbook-title/ID,
     // settings, role, lock, idempotency, numbering and audit validations.
-    return {environment:'TEST',response:billingRpc(request)};
+    const response=billingRpc(request);
+    if(!BillingGatewayPolicy_.validateResponse(request,response))return refused();
+    return {environment:'TEST',response};
   }catch(_){return refused();}
 }
