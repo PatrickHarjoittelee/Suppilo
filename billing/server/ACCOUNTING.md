@@ -90,3 +90,16 @@ oikaisut, pääkirjaraportti, tiliöinnin UI, tositenumerointi ja tuotannon
 seurantamalli tehdään erillisellä hyväksytyllä käyttöönotolla. Älä kopioi
 TEST-tietoja tuotantoon. Myyntituotto lasketaan nettotilin kreditistä
 vähennettynä debetillä samassa kirjanpitokaudessa, ei brutosta tai ALV:sta.
+
+ALV-tilin testisaldo (kredit miinus debet): 100 € + 25,50 € myynti
+→ 25,50 €; 40 % hyvitys → 15,30 €; jäljellä oleva 60 % hyvitys → 0 €,
+jos kirjaukset kuuluvat samaan kauteen. Eri kirjanpitokausilla alkuperäinen
+25,50 € ja hyvitys −25,50 € säilyvät erillisinä. Luonnos ei luo vientiä.
+ALV ei kuulu liikevaihtoon. Näitä synteettisiä POSTED_TEST-rivejä ei
+saa sisällyttää tuotannon ALV- tai liikevaihtoraporttiin.
+
+ALV-ilmoituksen laskenta ei vielä kuulu tähän toteutukseen. Se edellyttää
+tuotannossa hyväksyttyjä kirjauksia, tositekohtaista verokautta ja
+verokäsittelyä (ei oletusta kirjanpitokauden tai laskupäivän yhtäläisyydestä),
+ja ottaa huomioon verokauden hyväksytyt myynnin ja ostojen ALV-tilit sekä
+oikaisut. Ei ilmoituksen tai veron automaattista lähettämistä.

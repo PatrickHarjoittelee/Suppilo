@@ -182,8 +182,10 @@ test('explicit TEST journal approval is atomic, idempotent and nets revenue on f
  assert.equal(s.ok('accounting.approveSalesProposal',postParams).duplicate,true);assert.equal(s.tables.JournalEntries.length,1);
  const credit=amount=>s.issue(s.ok('invoices.creditDraft',{original_invoice_id:i.invoice.invoice_id,rows:[{original_row_id:i.rows[0].row_id,quantity_milli:1000,unit_net_cents:amount}],reason:'Testi'}));
  const book=c=>{const p=proposalParams(c),pr=s.ok('accounting.salesProposal',p);return s.ok('accounting.approveSalesProposal',{...p,fingerprint:pr.fingerprint,confirm_post:true,review_reason:'Testi tarkistettu'});};
- const turnover=()=>s.tables.JournalEntries.flatMap(x=>x.proposal_json.lines).filter(l=>l.role==='sales_income').reduce((n,l)=>n+l.credit_cents-l.debit_cents,0);
- assert.equal(turnover(),10000);book(credit(4000));assert.equal(turnover(),6000);book(credit(6000));assert.equal(turnover(),0);
+ const balance=role=>s.tables.JournalEntries.filter(x=>x.status==='POSTED_TEST').flatMap(x=>x.proposal_json.lines).filter(l=>l.role===role).reduce((n,l)=>n+l.credit_cents-l.debit_cents,0);
+ assert.equal(balance('sales_income'),10000);assert.equal(balance('output_vat'),2550);
+ book(credit(4000));assert.equal(balance('sales_income'),6000);assert.equal(balance('output_vat'),1530);
+ book(credit(6000));assert.equal(balance('sales_income'),0);assert.equal(balance('output_vat'),0);
  assert.equal(s.tables.JournalEntries.length,3);assert.equal(s.tables.AuditLog.filter(a=>a.action==='POST_TEST').length,3);
  assert.equal(s.ok('invoices.get',{invoice_id:i.invoice.invoice_id}).balance,0);
  const d=s.draft();assert.equal(s.rpc('accounting.approveSalesProposal',{...postParams,invoice_id:d.invoice.invoice_id}).error.code,'CONFLICT');
@@ -200,8 +202,10 @@ test('journal requires prior original, respects month boundaries and has no PROD
  assert.equal(s.rpc('accounting.approveSalesProposal',cp).error.code,'VALIDATION');
  s.ok('accounting.approveSalesProposal',accept(orig,'2027-01-01','TEST-JAN'));
  s.ok('accounting.approveSalesProposal',cp);
- const revenue=period=>s.tables.JournalEntries.filter(j=>j.period_id===period).flatMap(j=>j.proposal_json.lines).filter(l=>l.role==='sales_income').reduce((n,l)=>n+l.credit_cents-l.debit_cents,0);
- assert.equal(revenue('TEST-JAN'),10000);assert.equal(revenue('TEST-FEB'),-10000);
+ const balance=(period,role)=>s.tables.JournalEntries.filter(j=>j.period_id===period&&j.status==='POSTED_TEST').flatMap(j=>j.proposal_json.lines).filter(l=>l.role===role).reduce((n,l)=>n+l.credit_cents-l.debit_cents,0);
+ assert.equal(balance('TEST-JAN','sales_income'),10000);assert.equal(balance('TEST-FEB','sales_income'),-10000);
+ assert.equal(balance('TEST-JAN','output_vat'),2550);assert.equal(balance('TEST-FEB','output_vat'),-2550);
+ assert.equal(s.tables.JournalEntries.filter(j=>j.status!=='POSTED_TEST').length,0);
  s.tables.Settings.find(x=>x.key==='environment').value_json='PROD';
  s.tables.Settings.push({key:'manual_pdf_enabled',value_json:true,version:1});s.e.mode='PROD';s.e.owner=s.e.actor;
  assert.equal(s.rpc('accounting.approveSalesProposal',cp).error.code,'NOT_READY');
