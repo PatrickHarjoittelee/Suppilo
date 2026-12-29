@@ -60,3 +60,21 @@ test('cash preview gate requires explicit synthetic-only server flag and matchin
  assert.equal(api.cashTestPreviewMatches(p,'wrong-invoice','2027-01-03'),false);
  assert.equal(api.cashTestPreviewMatches({...p,reportable_vat_cents:null},'synthetic-invoice','2027-01-03'),false);
 });
+
+test('cash UI matches actual backend TEST projection and verified eligibility status',()=>{
+ const source=script.slice(script.indexOf('function cashTestPreviewAllowed'),script.indexOf("$('cashVatAsOf').addEventListener"));
+ const ctx=vm.createContext({});const api=vm.runInContext(source+'\n;({cashTestPreviewAllowed,cashTestPreviewMatches})',ctx);
+ const server=vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../billing/server/CashVat.gs'),'utf8')+'\n;BillingCashVat_');
+ const policy={basis:'CASH',eligibility_verified:true,consistent_sales_and_purchases:true,statutory_calendar_turnover_cents:10000,eligibility_year:'2027',transition_date:'2027-01-01',preview_enabled:true};
+ const sale={kind:'SALE',source_id:'synthetic-invoice',currency:'EUR',domestic:true,ordinary:true,tax_code:'FI_STANDARD',vat_bps:2550,performance_date:'2027-01-03',gross_cents:12550,vat_cents:2550,transition:'POST_CUTOVER'};
+ const event={type:'PAYMENT',event_id:'synthetic-event',date:'2027-01-04',gross_cents:5020,sequence:0,approved:true,evidence_id:'SYNTHETIC-EVIDENCE',reason:'Synthetic',reference:'SYNTHETIC-REF'};
+ const p=server.preview(policy,sale,[event],'2027-01-04');
+ assert.equal(api.cashTestPreviewMatches(p,sale.source_id,'2027-01-04'),true);
+ assert.equal(p.deferred_vat_cents,1530);assert.equal(p.reportable_vat_cents,1020);
+ const eligibilityFn=script.slice(script.indexOf('function cashEligibilityText'),script.indexOf('async function renderCashVat'));
+ const eligibility=vm.runInNewContext(eligibilityFn+'\n;cashEligibilityText',{money:x=>String(x)});
+ assert.match(eligibility({verified:false,statutory_calendar_turnover_cents:123}),/tarkistamatta/);
+ assert.doesNotMatch(eligibility({verified:false,statutory_calendar_turnover_cents:123}),/123/);
+ assert.match(eligibility({calendar_year:'2027',verified:true,status:'NEAR_LIMIT_REVIEW',statutory_calendar_turnover_cents:45000000,warning_threshold_cents:45000000,threshold_cents:50000000}),/Lähestyy rajaa/);
+ assert.match(eligibility({calendar_year:'2027',verified:true,status:'LIMIT_EXCEEDED_REVIEW',statutory_calendar_turnover_cents:50000001}),/Raja ylittynyt/);
+});

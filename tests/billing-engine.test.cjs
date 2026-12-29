@@ -297,3 +297,13 @@ test('same-period fully credited synthetic PROD VAT and revenue net to zero, POS
  s.tables.JournalEntries.find(j=>j.source_invoice_id===i.invoice.invoice_id).status='POSTED_TEST';
  assert.equal(s.rpc('accounting.salesJournalSummary',{fiscal_year_id:'SYNTHETIC-2027',period_id:'JAN',vat_period_id:'2027-01'}).error.code,'CONFLICT');
 });
+
+test('cash-basis election disables invoice-basis PROD approval even if old enabled flag remains',()=>{
+ const s=syntheticProd(),i=s.issue(s.draft([{...line,unit_net_cents:10000}]));
+ s.set('accounting_sales_v1',{...prodChart,basis:'CASH'});s.set('accounting_journal_prod_enabled',true);s.tables.JournalEntries=[];
+ const cfg=s.ok('accounting.journalConfig',{});assert.equal(cfg.basis,'CASH');assert.equal(cfg.enabled,false);assert.equal(cfg.cash_activation_ready,false);assert.equal(cfg.cash_preview_test_only,false);
+ assert.equal(s.rpc('accounting.salesProposal',prodParams(i)).error.code,'NOT_READY');
+ assert.equal(s.rpc('accounting.approveSalesProposal',{...prodParams(i),confirm_post:true,review_reason:'Synthetic'}).error.code,'NOT_READY');
+ assert.equal(s.rpc('accounting.cashVatInvoicePreview',{invoice_id:i.invoice.invoice_id,as_of:'2027-01-31'}).error.code,'NOT_READY');
+ assert.equal(s.tables.JournalEntries.length,0);
+});

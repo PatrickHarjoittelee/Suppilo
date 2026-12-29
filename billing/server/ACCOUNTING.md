@@ -269,3 +269,7 @@ muita verokantoja, viranomaislähetystä tai automatisoitua maksua.
 
 Säilytä vanha synteettinen TEST-ketju: ennen tätä versiota luodut TEST-rivit
 eivät edellyttäneet erillistä ALV-päivää. Ne eivät päädy PROD-raporttiin.
+
+Maksuperusteisen ALV:n valinta ja sen synteettinen, tuotantoon vielä
+kirjaamaton laskentapolku: [CASH_VAT.md](CASH_VAT.md). Jos CASH on valittu,
+laskuperusteinen hyväksyntäpolku estyy.
