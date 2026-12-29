@@ -431,6 +431,9 @@ test('#232 optional synthetic PROD journal migration is one-shot and additive, p
   BILLING_PROD_SHEET_ID:'BILL-PROD-SYNTHETIC',CRM_PRODUCTION_SHEET_ID:'CRM-PROD-SYNTHETIC',BILLING_PROD_OWNER:owner,
   BILLING_PROD_CRM_TITLE:'CUSTOM SYNTHETIC PROD CRM',BILLING_PROD_ARCHIVE_FOLDER_ID:'SYNTHETIC-PROD-ARCHIVE',BILLING_PROD_EARLIEST_ISSUE_DATE:'2027-01-01'});
  assert.throws(()=>s.api.journalProductionSetup(),/Vain omistajan luvitettu siirtymä/);
+ s.props.BILLING_PROD_JOURNAL_SETUP_ENABLED='true';s.props.BILLING_PROD_TEST_VERIFIED='false';
+ assert.throws(()=>s.api.journalProductionSetup(),/Tuotannon erilliset tiedostot/);
+ assert.equal(s.props.BILLING_PROD_JOURNAL_SETUP_ENABLED,'false');s.props.BILLING_PROD_TEST_VERIFIED='true';
  s.props.BILLING_PROD_JOURNAL_SETUP_ENABLED='true';
  s.fail(1,true);assert.throws(()=>s.api.journalProductionSetup(),/emulated response lost/);
  assert.equal(s.props.BILLING_PROD_JOURNAL_SETUP_ENABLED,'false');

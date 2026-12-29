@@ -150,9 +150,12 @@ function billingValidateTables_(tables){
 }
 // Explicit owner-only additive migration, never automatic and never a reset.
 function setupBillingJournal_(mode,flag){
-  const cfg=billingConfig_(),actor=Session.getActiveUser().getEmail().toLowerCase(),props=PropertiesService.getScriptProperties();
-  if(cfg.mode!==mode||actor!==cfg.owner||props.getProperty(flag)!=='true')billingFail_('FORBIDDEN','Vain omistajan luvitettu siirtymä');
-  try{return billingLock_(()=>{
+  const props=PropertiesService.getScriptProperties(),actor=(Session.getActiveUser().getEmail()||'').toLowerCase();
+  const owner=(props.getProperty(mode==='PROD'?'BILLING_PROD_OWNER':'BILLING_TEST_OWNER')||'').toLowerCase();
+  if(!actor||!owner||actor!==owner||props.getProperty('BILLING_ENVIRONMENT')!==mode||props.getProperty(flag)!=='true')billingFail_('FORBIDDEN','Vain omistajan luvitettu siirtymä');
+  try{
+    const cfg=billingConfig_();if(cfg.mode!==mode||cfg.owner!==actor)billingFail_('FORBIDDEN','Vain omistajan luvitettu siirtymä');
+    return billingLock_(()=>{
     const meta=Sheets.Spreadsheets.get(cfg.billing,{fields:'sheets(properties(sheetId,title,gridProperties))'}).sheets.map(s=>s.properties);
     const tables=billingReadTables_(cfg.billing,meta);if(tables.JournalEntries!==undefined)return;
     const sheetId=Math.max(0,...meta.map(s=>s.sheetId))+1,columns=BILLING_JOURNAL_DEF_.columns;
