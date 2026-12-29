@@ -2,9 +2,10 @@
 // Optional additive journal table: existing v1 worksheets remain valid and no
 // journal write is possible until an isolated TEST migration has created it.
 const BILLING_JOURNAL_DEF_={primary_key:'journal_id',columns:['journal_id','source_key','source_invoice_id','source_hash','original_invoice_id','accounting_date','period_id','fiscal_year_id','proposal_fingerprint','proposal_json','status','approved_by','approved_at','review_reason','total_debit_cents','total_credit_cents'],unique:[['source_key'],['source_invoice_id']],foreign_keys:{source_invoice_id:'Invoices.invoice_id',original_invoice_id:'Invoices.invoice_id'},enums:{status:['POSTED_TEST','POSTED']}};
-const BILLING_CASH_VAT_DEF_={primary_key:'entry_id',columns:['entry_id','source_key','source_invoice_id','source_hash','event_id','entry_type','accounting_date','vat_period_id','status','fingerprint','proposal_json','approved_by','approved_at','review_reason','total_debit_cents','total_credit_cents'],unique:[['source_key'],['source_invoice_id','event_id']],foreign_keys:{source_invoice_id:'Invoices.invoice_id'},enums:{status:['POSTED_TEST'],entry_type:['ACCRUAL','PAYMENT','REVERSAL','CREDIT','BACKSTOP']}};
+const BILLING_CASH_VAT_DEF_={primary_key:'entry_id',columns:['entry_id','source_key','source_invoice_id','source_hash','event_id','entry_type','accounting_date','vat_period_id','status','fingerprint','proposal_json','approved_by','approved_at','review_reason','total_debit_cents','total_credit_cents'],unique:[['source_key'],['source_invoice_id','event_id']],foreign_keys:{source_invoice_id:'Invoices.invoice_id'},enums:{status:['POSTED_TEST'],entry_type:['ACCRUAL','PAYMENT','REVERSAL','CREDIT','BACKSTOP','BAD_DEBT','RECOVERY','REFUND']}};
 const BILLING_CASH_BANK_DEF_={primary_key:'entry_id',columns:['entry_id','payment_id','reverses_payment_id','source_key','source_hash','accounting_date','period_id','status','fingerprint','proposal_json','approved_by','approved_at','review_reason','total_debit_cents','total_credit_cents'],unique:[['source_key'],['payment_id']],foreign_keys:{payment_id:'Payments.payment_id',reverses_payment_id:'Payments.payment_id'},enums:{status:['POSTED_TEST']}};
-function billingTableDefs_(tables){return {...BILLING_SCHEMA_.tables,...(tables.JournalEntries!==undefined?{JournalEntries:BILLING_JOURNAL_DEF_}:{}),...(tables.CashVatEntries!==undefined?{CashVatEntries:BILLING_CASH_VAT_DEF_}:{}),...(tables.CashVatBankEntries!==undefined?{CashVatBankEntries:BILLING_CASH_BANK_DEF_}:{})};}
+const BILLING_CASH_EXCEPTION_DEF_={primary_key:'evidence_id',columns:['evidence_id','invoice_id','source_hash','evidence_kind','event_date','document_ref','document_hash','source','external_account_key','external_transaction_id','payload_json','fingerprint','recorded_by','recorded_at','review_reason'],unique:[['document_ref'],['document_hash'],['source','external_account_key','external_transaction_id']],foreign_keys:{invoice_id:'Invoices.invoice_id'},enums:{evidence_kind:['BAD_DEBT','RECOVERY','REFUND','CUTOVER']}};
+function billingTableDefs_(tables){return {...BILLING_SCHEMA_.tables,...(tables.JournalEntries!==undefined?{JournalEntries:BILLING_JOURNAL_DEF_}:{}),...(tables.CashVatEntries!==undefined?{CashVatEntries:BILLING_CASH_VAT_DEF_}:{}),...(tables.CashVatBankEntries!==undefined?{CashVatBankEntries:BILLING_CASH_BANK_DEF_}:{}),...(tables.CashVatExceptionEvidence!==undefined?{CashVatExceptionEvidence:BILLING_CASH_EXCEPTION_DEF_}:{})};}
 function billingRpc(request) {
   try {
     const actor=Session.getActiveUser().getEmail();
@@ -100,7 +101,7 @@ function billingCell_(k,value){
   billingFail_('CONFIG_MISMATCH','Virheellinen tallennusmuoto');
 }
 function billingReadTables_(id,meta){
-  const defs={...BILLING_SCHEMA_.tables,...(meta.some(s=>s.title==='JournalEntries')?{JournalEntries:BILLING_JOURNAL_DEF_}:{}),...(meta.some(s=>s.title==='CashVatEntries')?{CashVatEntries:BILLING_CASH_VAT_DEF_}:{}),...(meta.some(s=>s.title==='CashVatBankEntries')?{CashVatBankEntries:BILLING_CASH_BANK_DEF_}:{})},names=Object.keys(defs);
+  const defs={...BILLING_SCHEMA_.tables,...(meta.some(s=>s.title==='JournalEntries')?{JournalEntries:BILLING_JOURNAL_DEF_}:{}),...(meta.some(s=>s.title==='CashVatEntries')?{CashVatEntries:BILLING_CASH_VAT_DEF_}:{}),...(meta.some(s=>s.title==='CashVatBankEntries')?{CashVatBankEntries:BILLING_CASH_BANK_DEF_}:{}),...(meta.some(s=>s.title==='CashVatExceptionEvidence')?{CashVatExceptionEvidence:BILLING_CASH_EXCEPTION_DEF_}:{})},names=Object.keys(defs);
   if(names.some(n=>!meta.some(s=>s.title===n)))billingFail_('CONFIG_MISMATCH','Laskutuksen testitaulut puuttuvat');
   const values=Sheets.Spreadsheets.Values.batchGet(id,{ranges:names.map(n=>"'"+n+"'"),valueRenderOption:'UNFORMATTED_VALUE'}).valueRanges;
   const tables={};
@@ -135,6 +136,15 @@ function billingValidateTables_(tables){
     for(const keys of [[def.primary_key],...def.unique]){
       const seen=new Set();for(const r of rs){if(keys.some(k=>r[k]==null))continue;const key=JSON.stringify(keys.map(k=>r[k]));if(seen.has(key))fail();seen.add(key);}
     }
+  }
+  const cutovers=new Set();
+  for(const r of tables.CashVatExceptionEvidence||[]){
+    const q=r.payload_json,inv=tables.Invoices.find(i=>i.invoice_id===r.invoice_id);
+    if(!inv||inv.kind!=='INVOICE'||inv.state!=='ISSUED'||r.source_hash!==inv.immutable_hash||!q||r.evidence_kind!==q.kind||r.event_date!==q.date||r.document_ref!==q.document_ref||r.document_hash!==q.document_hash||
+      r.source!==(q.source??null)||r.external_account_key!==(q.external_account_key??null)||r.external_transaction_id!==(q.external_transaction_id??null)||
+      !r.fingerprint||!r.review_reason||!r.recorded_by||!r.recorded_at)fail();
+    if(r.evidence_kind==='CUTOVER'){if(cutovers.has(r.invoice_id))fail();cutovers.add(r.invoice_id);}
+    if(r.external_transaction_id&&[...tables.Payments,...(tables.CashVatPurchaseEvents||[])].some(x=>x.source===r.source&&x.external_account_key===r.external_account_key&&x.external_transaction_id===r.external_transaction_id))fail();
   }
   for(const entry of tables.CashVatBankEntries||[]){
     const q=entry.proposal_json,pm=tables.Payments.find(p=>p.payment_id===entry.payment_id),ls=q?.lines;
@@ -188,6 +198,7 @@ function setupBillingJournal_(mode,flag,name='JournalEntries',def=BILLING_JOURNA
     if(!Array.isArray(billingReadTables_(cfg.billing,fresh)[name]))billingFail_('UNKNOWN_OUTCOME','Siirtymää ei voitu varmistaa');
   });}finally{props.setProperty(flag,'false');}
 }
+function setupBillingCashVatExceptionTest(){return setupBillingJournal_('TEST','BILLING_TEST_CASH_EXCEPTION_SETUP_ENABLED','CashVatExceptionEvidence',BILLING_CASH_EXCEPTION_DEF_);}
 function setupBillingCashVatBankTest(){return setupBillingJournal_('TEST','BILLING_TEST_CASH_BANK_SETUP_ENABLED','CashVatBankEntries',BILLING_CASH_BANK_DEF_);}
 function setupBillingCashVatTest(){return setupBillingJournal_('TEST','BILLING_TEST_CASH_VAT_SETUP_ENABLED','CashVatEntries',BILLING_CASH_VAT_DEF_);}
 function setupBillingJournalTest(){return setupBillingJournal_('TEST','BILLING_TEST_JOURNAL_SETUP_ENABLED');}
