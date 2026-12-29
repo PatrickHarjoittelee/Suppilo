@@ -217,6 +217,15 @@ test('mixed account/invoice data is rejected at both boundaries, write and recov
   reply=wrap(lookup,{request_id:lookup.params.request_id,state:'COMMITTED',result:{...sampleInvoiceResult(),invoice:badInvoice}});
   assert.equal((await s.post(lookup)).body.error.code,'NOT_READY');
   const write=req('invoices.issue');
+  reply=failure(write,'VALIDATION');reply.response.error.message='DO_NOT_LEAK SP-7300000';
+  reply.response.error.field_errors=[{private:'DO_NOT_LEAK'}];
+  assert.doesNotMatch(JSON.stringify(w.run(write)),/DO_NOT_LEAK|SP-7300000/);
+  const sanitized=await s.post(write);assert.equal(sanitized.body.error.code,'VALIDATION');
+  assert.doesNotMatch(JSON.stringify(sanitized.body),/DO_NOT_LEAK|SP-7300000/);
+  const preview=req('invoices.preview');
+  reply=wrap(preview,{...goodData(preview),validation:[{code:'VALIDATION',message:'DO_NOT_LEAK'}]});
+  assert.doesNotMatch(JSON.stringify(w.run(preview)),/DO_NOT_LEAK/);
+  assert.doesNotMatch(JSON.stringify((await s.post(preview)).body),/DO_NOT_LEAK/);
   reply=wrap(write);assert.equal((await s.post(write)).body.ok,true);
 });
 test('a timeout is explicit unknown only for mutations; no retry or replacement ID in gateway',async t=>{

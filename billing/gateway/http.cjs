@@ -1,6 +1,6 @@
 'use strict';
 const http = require('node:http');
-const {READ, WRITES, validate, validateResponse, requestId} = require('./policy.js');
+const {READ, WRITES, validate, sanitizeResponse, requestId} = require('./policy.js');
 const MAX_BODY_BYTES = 250000;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const RPC_PATH = '/v1/billing/rpc';
@@ -59,8 +59,8 @@ function readJson(req, timeoutMs) {
 }
 function normalizeReply(req, wrapped){
   if(!plain(wrapped)||wrapped.environment!=='TEST'||!plain(wrapped.response)) return null;
-  const r=wrapped.response;
-  if(!validateResponse(req,r)) return null;
+  const r=sanitizeResponse(req,wrapped.response);
+  if(!r)return null;
   if(r.ok===true&&own(r,'data')&&r.data!==undefined&&!own(r,'error')){
     // Reject oversized/non-serializable data, and expose only the RPC fields.
     const normalized={api_version:1,request_id:req.request_id,ok:true,data:r.data};

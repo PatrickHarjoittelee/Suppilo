@@ -148,16 +148,26 @@ const BillingGatewayPolicy_ = (() => {
     }
     return true;
   }
+  const SAFE_ERROR_TEXT=Object.freeze({
+    AUTH_REQUIRED:'Kirjaudu omistajan Google-tilillä',FORBIDDEN:'Ei oikeutta TEST-toimintoon',
+    VALIDATION:'TEST-pyynnön tiedot on tarkistettava',NOT_FOUND:'TEST-tietuetta ei löydy',
+    DUPLICATE:'TEST-tietue tai tunniste on jo käytössä',CONFLICT:'TEST-tietueen tila muuttui; päivitä tai tarkista operaatio',
+    CONFIG_MISMATCH:'TEST-palvelun asetukset eivät täsmää',UNSUPPORTED_TAX:'Verokanta tai verokoodi ei ole hyväksytty',
+    UNKNOWN_OUTCOME:'TEST-operaation tulosta ei voitu varmistaa; tarkista tila samalla pyyntötunnisteella',
+    INTERNAL:'TEST-laskutuspalvelun virhe',LOCK_TIMEOUT:'TEST-palvelu on varattu',NOT_READY:'Toiminto ei ole käytössä TEST-yhteydessä'
+  });
+  const knownCode=code=>typeof code==='string'&&own(SAFE_ERROR_TEXT,code);
   function validateResponse(req,r){
     if(!object(req)||!object(r)||r.api_version!==1||r.request_id!==requestId(req))return false;
-    if(r.ok===false)return !own(r,'data')&&object(r.error)&&typeof r.error.code==='string';
+    if(r.ok===false)return !own(r,'data')&&object(r.error)&&knownCode(r.error.code);
     if(r.ok!==true||own(r,'error')||!own(r,'data')||!safeResponseTree(r.data))return false;
     const d=r.data;
     switch(req.method){
       case 'accounts.get':return fixtureAccount(d);
       case 'accounts.search':return keysOnly(d,['items'])&&Array.isArray(d.items)&&d.items.length<=1&&d.items.every(fixtureSearchResult);
       case 'invoices.list':return keysOnly(d,['items','next_cursor'])&&Array.isArray(d.items)&&d.items.every(fixtureInvoice);
-      case 'invoices.preview':return keysOnly(d,['snapshot','totals','draft_label','validation'])&&fixtureInvoiceResult(d.snapshot);
+      case 'invoices.preview':return keysOnly(d,['snapshot','totals','draft_label','validation'])&&fixtureInvoiceResult(d.snapshot)&&
+        Array.isArray(d.validation)&&d.validation.every(x=>object(x)&&knownCode(x.code));
       case 'invoices.get':case 'invoices.createDraft':case 'invoices.updateDraft':case 'invoices.issue':
       case 'invoices.creditDraft':case 'invoices.abandonDraft':case 'invoices.setDispute':return fixtureInvoiceResult(d);
       case 'products.list':return keysOnly(d,['items','next_cursor'])&&Array.isArray(d.items)&&d.items.every(fixtureProduct);
@@ -171,6 +181,13 @@ const BillingGatewayPolicy_ = (() => {
       default:return true;
     }
   }
-  return Object.freeze({READ,WRITES,SALES_WRITES,ACCOUNT,BUYER,SELLER,validate,validateResponse,requestId});
+  function sanitizeResponse(req,r){
+    if(!validateResponse(req,r))return null;
+    if(r.ok===false)return {api_version:1,request_id:r.request_id,ok:false,error:{code:r.error.code,
+      message:SAFE_ERROR_TEXT[r.error.code],field_errors:[],retryable:r.error.retryable===true}};
+    if(req.method==='invoices.preview')return {...r,data:{...r.data,validation:r.data.validation.map(x=>({code:x.code,message:SAFE_ERROR_TEXT[x.code]}))}};
+    return r;
+  }
+  return Object.freeze({READ,WRITES,SALES_WRITES,ACCOUNT,BUYER,SELLER,validate,validateResponse,sanitizeResponse,requestId});
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports=BillingGatewayPolicy_;

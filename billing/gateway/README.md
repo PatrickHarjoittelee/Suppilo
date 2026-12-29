@@ -53,7 +53,9 @@ nykyinen billingRpc ja sen ScriptLock / Operations / AuditLog.
 - Google-vastaus tarkistetaan ennen Apps Scriptistä poistumista ja uudelleen
   gatewaylla: asiakkaat, laskut, myyjä/ostaja, testinumerointi, merkitty riviteksti,
   tuotteet ja palautusoperaation COMMITTED-tulos. Yksikin epäkelpo tai
-  sekoittunut tietue estää koko vastauksen. Tämä ei korvaa aidosti erillistä
+  sekoittunut tietue estää koko vastauksen. Moottorin virhetekstit ja
+  esikatselun validaatiotekstit korvataan kiinteillä TEST-virheteksteillä
+  (vain tunnettu virhekoodi säilyy). Tämä ei korvaa aidosti erillistä
   testiympäristöä eikä voi todentaa aggregoitujen rahasummien alkuperää.
 - Google-vastaus tarkistetaan TEST-wrapperin ja alkuperäisen RPC-kuoren
   osalta. Aikakatkaisun/katkenneen yhteyden jälkeen kirjoitus voi jo olla
