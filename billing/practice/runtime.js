@@ -11,6 +11,17 @@ const companies=[
 const buyer=companies[0].buyer,company=id=>companies.find(c=>c.account_id===id);
 const supplierName=k=>companies.find(c=>c.supplier_key===k)?.buyer.name||'Aiempi TEST-toimittaja';
 const clone=x=>JSON.parse(JSON.stringify(x));
+const expenseAccounts=[
+ {code:'TEST-OSTOKULU',name:'Yleiset ostokulut'},
+ {code:'TEST-KULU-VUOKRA',name:'Vuokrat ja toimitilat'},
+ {code:'TEST-KULU-MATERIAALI',name:'Tarvikkeet ja materiaalit'},
+ {code:'TEST-KULU-PALVELU',name:'Ostopalvelut'},
+ {code:'TEST-KULU-OHJELMISTO',name:'Ohjelmistot ja lisenssit'},
+ {code:'TEST-KULU-MATKA',name:'Matkakulut'}
+];
+const expenseName=code=>expenseAccounts.find(a=>a.code===code)?.name||code;
+const cashPolicy=x=>x.tables.Settings.find(r=>r.key==='accounting_cash_policy_v1').value_json;
+const selectedExpense=(x,id)=>cashPolicy(x).practice_expense_by_purchase?.[id]||'TEST-OSTOKULU';
 const K=[0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
 function hash(s){
  const input=new TextEncoder().encode(s),len=input.length,size=Math.ceil((len+9)/64)*64,b=new Uint8Array(size);b.set(input);b[len]=128;
@@ -32,7 +43,15 @@ function initial(){
  const settings={environment:'TEST',delivery_enabled:false,next_invoice_number:900001,invoice_prefix:'TEST-',payment_term_days:14,allowed_tax_rates:{FI_STANDARD:2550},seller:clone(seller),accounting_sales_v1:{basis:'CASH'},accounting_cash_policy_v1:policy,purchase_intake_v1:{test_enabled:true}};
  t.Settings=Object.entries(settings).map(([key,value_json])=>({key,value_json,version:1,updated_at:'2027-01-01T10:00:00Z',updated_by:ACTOR}));
  t.BillingAccess=['viewer','editor','approver','accountant'].map((role,i)=>({access_id:'TEST-ACCESS-'+i,identity:ACTOR,role,scope_json:{all_accounts:true},status:'ACTIVE'}));
- return {version:2,date:'2027-01-01',tables:t};
+ return upgrade({version:2,date:'2027-01-01',tables:t});
+}
+function upgrade(x){
+ const policy=cashPolicy(x);
+ if(policy.journal_chart_id!=='TEST-PRACTICE')throw Error('Väärä harjoitustilikartta.');
+ for(const a of expenseAccounts)if(!policy.journal_chart_accounts.some(c=>c.code===a.code))policy.journal_chart_accounts.push({code:a.code,active:true});
+ policy.practice_expense_by_purchase??={};
+ x.practiceBank??=[];
+ return x;
 }
 const validDate=d=>/^2027-\d\d-\d\d$/.test(d)&&!isNaN(Date.parse(d))&&new Date(d+'T00:00:00Z').toISOString().slice(0,10)===d;
 function create(storage,uuid,locks){
@@ -50,14 +69,14 @@ function create(storage,uuid,locks){
    setting.value_json=clone(seller);setting.version++;x.version=2;
   }
   if(BillingCore_.canonical(setting.value_json)!==BillingCore_.canonical(seller))throw Error('Vain Spara TEST Oy:n harjoitustila sallitaan.');
-  return x;
+  return upgrade(x);
  }
  const save=x=>storage.setItem(KEY,JSON.stringify(x));
  const serial=fn=>locks.request(KEY,fn);
  const allow=/^(accounts\.(get|search)|invoices\.(list|get|createDraft|updateDraft|preview|issue|creditDraft|abandonDraft)|account\.summary|reskontra\.summary|payments\.import|operations\.get|accounting\.(journalConfig|cashVatEventProposals|approveCashVatEvent|cashVatTestJournal|cashVatBankProposal|approveCashVatBank|cashVatBankReconciliation|cashVatPurchaseList|recordCashVatPurchase|recordCashVatPurchasePayment|recordCashVatPurchaseCredit|cashVatPurchaseProposals|approveCashVatPurchaseEvent|cashVatPurchaseJournal|cashVatMonthlyReconciliation|purchaseIntakeList|purchaseIntakeGet|recordPurchaseIntake|matchPurchaseIntakeBank))$/;
- function perform(method,params={},x=read()){
+ function perform(method,params={},x=read(),persist=true){
    if(!allow.test(method))throw Error('Toiminto ei kuulu paikalliseen harjoitukseen.');
-   const request={api_version:1,request_id:uuid(),method,params},env={mode:'TEST',actor:ACTOR,owner:ACTOR,uuid,hash,now:()=>x.date+'T10:00:00Z',today:()=>x.date,lock:f=>f(),load:()=>clone(x.tables),commit:t=>{x.tables=clone(t);save(x);},crm:{getCrmAccount:id=>clone(accounts.find(a=>a.spara_id===id)||null),getCrmContact:()=>null,getCrmDeal:()=>null,searchAccounts:q=>accounts.filter(a=>[a.yritys_nimi,a.spara_id,a.y_tunnus].some(v=>v.toLowerCase().includes(q.toLowerCase()))).map(a=>({account_id:a.spara_id,name:a.yritys_nimi,tax_id:a.y_tunnus}))}};
+   const request={api_version:1,request_id:uuid(),method,params},env={mode:'TEST',actor:ACTOR,owner:ACTOR,uuid,hash,now:()=>x.date+'T10:00:00Z',today:()=>x.date,lock:f=>f(),load:()=>clone(x.tables),commit:t=>{x.tables=clone(t);if(persist)save(x);},crm:{getCrmAccount:id=>clone(accounts.find(a=>a.spara_id===id)||null),getCrmContact:()=>null,getCrmDeal:()=>null,searchAccounts:q=>accounts.filter(a=>[a.yritys_nimi,a.spara_id,a.y_tunnus].some(v=>v.toLowerCase().includes(q.toLowerCase()))).map(a=>({account_id:a.spara_id,name:a.yritys_nimi,tax_id:a.y_tunnus}))}};
    if(params.account_id&&!company(params.account_id))throw Error('Vain harjoitusasiakas.');
    if(method==='invoices.updateDraft'&&params.patch?.buyer_snapshot_json){
     const i=x.tables.Invoices.find(i=>i.invoice_id===params.invoice_id),c=company(i?.account_id);
@@ -71,30 +90,60 @@ function create(storage,uuid,locks){
  const rpc=(method,params={})=>serial(()=>perform(method,params));
  // Simulate an incoming original document from a fixed fictional counterparty.
  // The canonical intake engine persists its identity, evidence hash and review state.
- function receive(account_id,net,kind='INVOICE'){
+ function receive(account_id,net,kind='INVOICE',rate=2550){
   return serial(()=>{
    const c=company(account_id);if(!c)throw Error('Vain harjoitustoimittaja.');
    if(!Number.isSafeInteger(net)||net<2||net>700000000||!['INVOICE','RECEIPT'].includes(kind))throw Error('Virheellinen TEST-tositesumma tai laji.');
-   const x=read(),day=x.date,vat=Math.floor((net*2550+5000)/10000);
-   if(vat===0)throw Error('TEST-ostossa on oltava ALV.');
+   const x=read(),day=x.date;if(!BillingCashVat_.practiceTaxCode(cashPolicy(x),rate))throw Error('Valitse harjoituksen ALV-kanta.');const vat=Math.floor((net*rate+5000)/10000);
+   if(rate>0&&vat===0)throw Error('Anna suurempi harjoitussumma.');
    const count=x.tables.CashPurchaseIntake.filter(i=>i.supplier_legal_key===c.supplier_key).length;
    const ref=c.supplier_key+'-'+String(count+1).padStart(4,'0'),evidence_id=ref+'-ORIGINAL';
-   const source={supplier_legal_key:c.supplier_key,supplier_country:'FI',supplier_identity_verified:true,document_number:ref,document_kind:kind,document_date:day,performance_date:day,currency:'EUR',gross_cents:net+vat,supplier_vat_cents:vat,reverse_charge:false,deduction:'FULL',ordinary:true,tax_lines:[{gross_cents:net+vat,supplier_vat_cents:vat,vat_bps:2550}]};
+   const source={supplier_legal_key:c.supplier_key,supplier_country:'FI',supplier_identity_verified:true,document_number:ref,document_kind:kind,document_date:day,performance_date:day,currency:'EUR',gross_cents:net+vat,supplier_vat_cents:vat,reverse_charge:false,deduction:'FULL',ordinary:true,tax_lines:[{gross_cents:net+vat,supplier_vat_cents:vat,vat_bps:rate}]};
    const evidence_sha256=hash(BillingCore_.canonical({source,sender:c.buyer,recipient:seller}));
    return perform('accounting.recordPurchaseIntake',{source,evidence:{channel:'ORIGINAL',evidence_id,evidence_sha256},confirm_review:true,review_reason:'Synteettinen vastaanottosimulaatio; ei oikea liite'},x);
   });
  }
- function accept(intake_id){
+ function accept(intake_id,expense='TEST-OSTOKULU'){
   return serial(()=>{
    const x=read(),r=perform('accounting.purchaseIntakeGet',{intake_id},x),i=r.intake;
    if(!companies.some(c=>c.supplier_key===i.supplier_legal_key)||!['READY_FOR_AP_TEST','LINKED_AP_TEST'].includes(i.review_status))throw Error('TEST-tosite vaatii tarkastuksen.');
    const original=r.evidence.find(e=>e.channel==='ORIGINAL');if(!original)throw Error('Alkuperäinen TEST-tosite puuttuu.');
    const z=i.source_json;
-   const source={document_kind:z.document_kind,supplier_key:i.supplier_legal_key,document_number:i.document_number,evidence_id:original.evidence_id,evidence_sha256:original.evidence_sha256,invoice_date:z.document_date,performance_date:z.performance_date,gross_cents:z.gross_cents,vat_cents:z.supplier_vat_cents,currency:'EUR',domestic:true,ordinary:true,fully_deductible:true,tax_code:'FI_STANDARD',vat_bps:2550};
-   return perform('accounting.recordCashVatPurchase',{source,confirm_review:true,review_reason:'Synteettinen saapunut TEST-tosite hyväksytty'},x);
+   const source={document_kind:z.document_kind,supplier_key:i.supplier_legal_key,document_number:i.document_number,evidence_id:original.evidence_id,evidence_sha256:original.evidence_sha256,invoice_date:z.document_date,performance_date:z.performance_date,gross_cents:z.gross_cents,vat_cents:z.supplier_vat_cents,currency:'EUR',domestic:true,ordinary:true,fully_deductible:true,tax_code:BillingCashVat_.practiceTaxCode(cashPolicy(x),z.tax_lines[0].vat_bps),vat_bps:z.tax_lines[0].vat_bps};
+   if(!expenseAccounts.some(a=>a.code===expense))throw Error('Valitse harjoituksen kulutili.');
+   const result=perform('accounting.recordCashVatPurchase',{source,confirm_review:true,review_reason:'Synteettinen saapunut TEST-tosite hyväksytty'},x,false);
+   if(!result.duplicate)setExpense(x,result.purchase.purchase_id,expense);
+   save(x);return result;
   });
  }
- return {rpc,receive,accept,read:()=>serial(()=>clone(read())),setDate:d=>serial(()=>{if(!validDate(d))throw Error('Valitse päivä vuodelta 2027.');const x=read();if(d<x.date)throw Error('Harjoituspäivää ei siirretä taaksepäin; nollaa jakso tarvittaessa.');x.date=d;save(x);}),reset:()=>serial(()=>{storage.removeItem(KEY);})};
+ function setExpense(x,id,code){
+  if(!expenseAccounts.some(a=>a.code===code)||!x.tables.CashVatPurchases.some(p=>p.purchase_id===id))throw Error('Valitse harjoituksen kulutili.');
+  if(x.tables.CashVatPurchaseEntries.some(p=>p.purchase_id===id))throw Error('Kirjattua kulutiliä ei voi muuttaa. Harjoittele uudella tositteella.');
+  if(code==='TEST-OSTOKULU')delete cashPolicy(x).practice_expense_by_purchase[id];
+  else cashPolicy(x).practice_expense_by_purchase[id]=code;
+ }
+ function chooseExpense(id,code){return serial(()=>{const x=read();setExpense(x,id,code);save(x);});}
+ // Bank entries are simulated independently of documents; only matching creates
+ // a purchase payment. Both canonical evidence and payment commit together.
+ function simulateBank(amount){
+  return serial(()=>{const x=read();if(!Number.isSafeInteger(amount)||amount<=0||amount>1000000000)throw Error('Virheellinen TEST-pankkisumma.');
+   const ref='SYNTHETIC-'+uuid().toUpperCase(),b={source:'SYNTHETIC',external_account_key:BANK,external_transaction_id:ref,amount_cents:amount,booking_date:x.date,value_date:x.date,reference:null,evidence_id:ref,evidence_sha256:hash(ref)};
+   x.practiceBank.push(b);save(x);return clone(b);
+  });
+ }
+ function matchBank(intake_id,transaction_id){
+  return serial(()=>{const x=read(),b=x.practiceBank.find(v=>v.external_transaction_id===transaction_id),i=x.tables.CashPurchaseIntake.find(v=>v.intake_id===intake_id);
+   if(!b||!i?.purchase_id||i.review_status!=='LINKED_AP_TEST')throw Error('Hyväksy ensin ostotosite ja valitse TEST-pankkitapahtuma.');
+   const existing=x.tables.CashPurchaseIntakeBank.find(v=>v.external_transaction_id===transaction_id);
+   if(existing&&existing.intake_id!==intake_id)throw Error('Pankkitapahtuma on jo täsmäytetty toiseen tositteeseen.');
+   const paid=x.tables.CashVatPurchaseEvents.filter(v=>v.purchase_id===i.purchase_id&&v.event_type==='PAYMENT'&&v.external_transaction_id!==transaction_id).reduce((n,v)=>n+v.gross_cents,0),open=i.source_json.gross_cents-paid;
+   if(b.amount_cents>open||i.document_kind==='RECEIPT'&&b.amount_cents!==open)throw Error('Pankkisumma ei täsmää avoimeen kuittiin tai laskuun.');
+   const m=perform('accounting.matchPurchaseIntakeBank',{intake_id,bank:b,confirm_review:true,review_reason:'Synteettinen kohdistus'},x,false);
+   const p=perform('accounting.recordCashVatPurchasePayment',{purchase_id:i.purchase_id,payment:b,confirm_review:true,review_reason:'Synteettinen täsmäytetty ostomaksu'},x,false);
+   save(x);return {match:m.bank_match,event:p.event,duplicate:m.duplicate&&p.duplicate};
+  });
+ }
+ return {rpc,receive,accept,chooseExpense,simulateBank,matchBank,read:()=>serial(()=>clone(read())),setDate:d=>serial(()=>{if(!validDate(d))throw Error('Valitse päivä vuodelta 2027.');const x=read();if(d<x.date)throw Error('Harjoituspäivää ei siirretä taaksepäin; nollaa jakso tarvittaessa.');x.date=d;save(x);}),reset:()=>serial(()=>{storage.removeItem(KEY);})};
 }
-return {create,key:KEY,account:ACCOUNT,bank:BANK,buyer:clone(buyer),seller:clone(seller),companies:clone(companies),supplierName,hash};
+return {create,key:KEY,account:ACCOUNT,bank:BANK,buyer:clone(buyer),seller:clone(seller),companies:clone(companies),supplierName,expenseAccounts:clone(expenseAccounts),expenseName,selectedExpense,hash};
 })();

@@ -26,7 +26,7 @@ const BillingPurchaseIntake_=(()=>{
    need(lines.reduce((n,x)=>n+x.gross_cents,0)===gross&&lines.reduce((n,x)=>n+x.supplier_vat_cents,0)===vat,'Tositteen erittelyn summat eivät täsmää');
    return {supplier_legal_key:synthetic(raw.supplier_legal_key),supplier_country:country,supplier_identity_verified:true,document_number:synthetic(raw.document_number),document_kind:raw.document_kind,document_date,performance_date,currency,gross_cents:gross,supplier_vat_cents:vat,reverse_charge:raw.reverse_charge,deduction:raw.deduction,ordinary:raw.ordinary,tax_lines:lines};
  };
- const reasons=s=>{
+ const reasons=(s,policy)=>{
    const codes=[];
    if(s.supplier_country!=='FI')codes.push('FOREIGN_SUPPLIER');
    if(s.reverse_charge)codes.push('REVERSE_CHARGE_REVIEW');
@@ -35,8 +35,14 @@ const BillingPurchaseIntake_=(()=>{
    if(!s.ordinary)codes.push('NON_ORDINARY_TAX_REVIEW');
    if(s.document_kind==='CREDIT')codes.push('CREDIT_LINK_REVIEW');
    if(new Set(s.tax_lines.map(x=>x.vat_bps)).size>1)codes.push('MULTI_RATE_REVIEW');
-   if(s.supplier_vat_cents===0||s.tax_lines.some(x=>x.vat_bps!==2550||x.supplier_vat_cents===0))codes.push('SUPPLIER_VAT_REVIEW');
-   if(s.tax_lines.some(x=>x.vat_bps===2550&&Math.floor(((x.gross_cents-x.supplier_vat_cents)*2550+5000)/10000)!==x.supplier_vat_cents)||Math.floor(((s.gross_cents-s.supplier_vat_cents)*2550+5000)/10000)!==s.supplier_vat_cents)codes.push('VAT_ARITHMETIC_REVIEW');
+   if(policy?.journal_chart_id==='TEST-PRACTICE'){
+     const rate=s.tax_lines[0].vat_bps;
+     if(s.tax_lines.some(x=>!BillingCashVat_.practiceTaxCode(policy,x.vat_bps)||(x.vat_bps===0?x.supplier_vat_cents!==0:x.supplier_vat_cents===0)))codes.push('SUPPLIER_VAT_REVIEW');
+     if(s.tax_lines.some(x=>Math.floor(((x.gross_cents-x.supplier_vat_cents)*x.vat_bps+5000)/10000)!==x.supplier_vat_cents)||Math.floor(((s.gross_cents-s.supplier_vat_cents)*rate+5000)/10000)!==s.supplier_vat_cents)codes.push('VAT_ARITHMETIC_REVIEW');
+   }else{
+     if(s.supplier_vat_cents===0||s.tax_lines.some(x=>x.vat_bps!==2550||x.supplier_vat_cents===0))codes.push('SUPPLIER_VAT_REVIEW');
+     if(s.tax_lines.some(x=>x.vat_bps===2550&&Math.floor(((x.gross_cents-x.supplier_vat_cents)*2550+5000)/10000)!==x.supplier_vat_cents)||Math.floor(((s.gross_cents-s.supplier_vat_cents)*2550+5000)/10000)!==s.supplier_vat_cents)codes.push('VAT_ARITHMETIC_REVIEW');
+   }
    if(!s.performance_date||s.performance_date!==s.document_date)codes.push('PERFORMANCE_DATE_REVIEW');
    return codes;
  };
@@ -56,12 +62,12 @@ const BillingPurchaseIntake_=(()=>{
  };
  const bankKey=(a,b)=>a.external_account_key?.toUpperCase()===b.external_account_key?.toUpperCase()&&a.external_transaction_id?.toUpperCase()===b.external_transaction_id?.toUpperCase();
  const sameDoc=(a,b)=>a.supplier_legal_key?.toUpperCase()===(b.supplier_key??b.supplier_legal_key)?.toUpperCase()&&a.document_number?.toUpperCase()===b.document_number?.toUpperCase();
- const sameAP=(s,p)=>sameDoc(s,p)&&s.document_kind===p.document_kind&&s.document_date===p.invoice_date&&s.performance_date===p.performance_date&&s.currency===p.currency&&s.gross_cents===p.gross_cents&&s.supplier_vat_cents===p.vat_cents;
+ const sameAP=(s,p)=>sameDoc(s,p)&&s.document_kind===p.document_kind&&s.document_date===p.invoice_date&&s.performance_date===p.performance_date&&s.currency===p.currency&&s.gross_cents===p.gross_cents&&s.supplier_vat_cents===p.vat_cents&&s.tax_lines.every(l=>l.vat_bps===p.vat_bps);
  const status=(t,r)=>{if(r.tax_review_reason_codes_json.length)return 'QUARANTINED';if(!t.CashPurchaseIntakeEvidence.some(x=>x.intake_id===r.intake_id&&x.channel==='ORIGINAL'))return 'DOMESTIC_REVIEW';return r.purchase_id?'LINKED_AP_TEST':'READY_FOR_AP_TEST';};
  const lookup=(t,id)=>{const r=t.CashPurchaseIntake.find(x=>x.intake_id===id);if(!r)fail('TEST-ostotosite puuttuu','NOT_FOUND');return r;};
  function validate(t,e,r,day){
    const s=profile(r.source_json,day);need(e.hash(canonical(s))===r.source_hash&&sameDoc(r,s)&&r.document_date===s.document_date&&r.document_kind===s.document_kind,'TEST-ostotositteen muuttumaton lähde ei täsmää');
-   const codes=reasons(s);need(canonical(codes)===canonical(r.tax_review_reason_codes_json)&&r.review_status===status(t,r),'TEST-ostotositteen verotarkistus ei täsmää');
+   const codes=reasons(s,getSetting(t,'accounting_cash_policy_v1'));need(canonical(codes)===canonical(r.tax_review_reason_codes_json)&&r.review_status===status(t,r),'TEST-ostotositteen verotarkistus ei täsmää');
    if(r.purchase_id){const p=(t.CashVatPurchases||[]).find(x=>x.purchase_id===r.purchase_id);need(r.review_status==='LINKED_AP_TEST'&&p&&sameAP(s,p.source_json),'TEST-ostokirjauksen linkki ei täsmää');}
    for(const v of t.CashPurchaseIntakeEvidence.filter(x=>x.intake_id===r.intake_id)){const x=evidence(v.evidence_json);need(v.source_hash===e.hash(canonical(x))&&x.channel===v.channel&&x.evidence_id===v.evidence_id&&x.evidence_sha256===v.evidence_sha256,'TEST-liitteen lähde ei täsmää');}
    for(const v of t.CashPurchaseIntakeBank.filter(x=>x.intake_id===r.intake_id)){const x=bankEvidence(v.evidence_json,day);need(v.source_hash===e.hash(canonical(x))&&bankKey(v,x)&&x.source===v.source&&x.evidence_id===v.evidence_id&&x.evidence_sha256===v.evidence_sha256&&x.amount_cents===v.amount_cents&&x.booking_date===v.booking_date,'TEST-pankkitodisteen lähde ei täsmää');}
@@ -106,7 +112,7 @@ const BillingPurchaseIntake_=(()=>{
          obj(p,['source','evidence','confirm_review','review_reason']);const reason=review(),s=profile(p.source,day),ev=evidence(p.evidence),sh=e.hash(canonical(s)),eh=e.hash(canonical(ev));
          let r=t.CashPurchaseIntake.find(x=>sameDoc(x,s));const duplicate=!!r;
          if(r){validate(t,e,r,day);if(r.source_hash!==sh)fail('Sama oikeushenkilö ja tositenumero, eri sisältö. Tarkista käsin.','CONFLICT');}
-         else {r={intake_id:e.uuid(),supplier_legal_key:s.supplier_legal_key,document_number:s.document_number,document_date:s.document_date,document_kind:s.document_kind,source_hash:sh,source_json:s,review_status:'DOMESTIC_REVIEW',tax_review_reason_codes_json:reasons(s),purchase_id:null,recorded_by:actor,recorded_at:now,review_reason:reason};t.CashPurchaseIntake.push(r);}
+         else {r={intake_id:e.uuid(),supplier_legal_key:s.supplier_legal_key,document_number:s.document_number,document_date:s.document_date,document_kind:s.document_kind,source_hash:sh,source_json:s,review_status:'DOMESTIC_REVIEW',tax_review_reason_codes_json:reasons(s,getSetting(t,'accounting_cash_policy_v1')),purchase_id:null,recorded_by:actor,recorded_at:now,review_reason:reason};t.CashPurchaseIntake.push(r);}
          const prior=t.CashPurchaseIntakeEvidence.find(x=>x.evidence_id===ev.evidence_id);
          if(prior){if(prior.intake_id!==r.intake_id||prior.source_hash!==eh)fail('Sama liitetunniste, eri sisältö tai tositelähde','CONFLICT');return commit(r.intake_id,{test_only:true,intake:r,duplicate:true,evidence_duplicate:true},'DUPLICATE_INTAKE_EVIDENCE');}
          if(ev.evidence_sha256&&t.CashPurchaseIntakeEvidence.some(x=>x.intake_id!==r.intake_id&&x.evidence_sha256===ev.evidence_sha256))fail('Sama liite kuuluu toiseen ostotositteeseen','CONFLICT');

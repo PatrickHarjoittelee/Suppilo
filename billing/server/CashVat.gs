@@ -24,16 +24,18 @@ const BillingCashVat_=(()=>{
  };
  const takePair=(b,x)=>take(b,x.g,x.v);
  const clone=x=>JSON.parse(JSON.stringify(x));
+ const practiceTaxCode=(policy,bps)=>!Number.isInteger(bps)?undefined:policy?.journal_chart_id==='TEST-PRACTICE'?({2550:'FI_STANDARD',1350:'FI_PRACTICE_REDUCED_135',1000:'FI_PRACTICE_REDUCED_10',0:'FI_PRACTICE_NO_VAT'})[bps]:bps===2550?'FI_STANDARD':undefined;
  function preview(policy,source,events,asOf){
    need(policy&&policy.basis==='CASH'&&policy.eligibility_verified===true&&policy.consistent_sales_and_purchases===true,'Maksuperusteen edellytyksiä ei ole vahvistettu');
    need(int(policy.statutory_calendar_turnover_cents)<=50000000,'Maksuperusteen liikevaihtoraja ylittyy');
    const cutoff=date(policy.transition_date),as_of=date(asOf);
    need(String(policy.eligibility_year)===cutoff.slice(0,4)&&as_of>=cutoff,'Maksuperusteen kalenterivuosi tai aloitus ei täsmää');
-   need(source&&['SALE','PURCHASE'].includes(source.kind)&&source.currency==='EUR'&&source.domestic===true&&source.ordinary===true&&source.tax_code==='FI_STANDARD'&&source.vat_bps===2550,'Vain tavallinen kotimaan 25,5 % euromääräinen tapahtuma tässä testissä');
+   const rate=source?.vat_bps,code=source?.kind==='PURCHASE'?practiceTaxCode(policy,rate):rate===2550?'FI_STANDARD':undefined;
+   need(source&&['SALE','PURCHASE'].includes(source.kind)&&source.currency==='EUR'&&source.domestic===true&&source.ordinary===true&&code&&source.tax_code===code,'Vain tavallinen kotimaan tapahtuma hyväksytyllä TEST-verokannalla');
    const source_id=str(source.source_id),performance=date(source.performance_date),gross=int(source.gross_cents,1),vat=int(source.vat_cents);
-   need(vat>0&&vat<gross&&as_of>=performance,'Tositteen ALV tai suorituspäivä ei täsmää');
+   need((rate===0?vat===0:vat>0)&&vat<gross&&as_of>=performance,'Tositteen ALV tai suorituspäivä ei täsmää');
    const rowCount=int(source.tax_row_count??1,1);
-   need(rowCount<=40&&Number.isSafeInteger(vat*10000)&&Number.isSafeInteger((gross-vat)*2550)&&Math.abs(vat*10000-(gross-vat)*2550)<=rowCount*5000,'Tositteen ALV ei vastaa hyväksyttyä 25,5 % verokantaa');
+   need(rowCount<=40&&Number.isSafeInteger(vat*10000)&&Number.isSafeInteger((gross-vat)*rate)&&Math.abs(vat*10000-(gross-vat)*rate)<=rowCount*5000,'Tositteen ALV ei vastaa hyväksyttyä verokantaa');
    // Amounts are the validated source-document cents, not VAT recomputed
    // from rounded gross. Rounding of invoice rows is preserved.
    const sale=source.kind==='SALE';if(!sale)need(source.fully_deductible===true,'Oston vähennysoikeus on tarkistettava erikseen');
@@ -139,8 +141,8 @@ const BillingCashVat_=(()=>{
    return {test_only:true,source_id,source_kind:source.kind,as_of,performance_date:performance,backstop_date,deferred_vat_cents:pending.v,reportable_vat_cents:reported,
      vat_direction:sale?'OUTPUT':'DEDUCTIBLE_INPUT',periods:[...monthly].sort(([a],[b])=>a.localeCompare(b)).map(([period_id,recognized_vat_delta_cents])=>({period_id,recognized_vat_delta_cents})),
      opening_reported_vat_cents:opening,open_gross_cents:add(pending.g,due.g),refund_due_gross_cents,
-     accrual_proposal:source.transition==='POST_CUTOVER'?roles.map(([role,debit_cents,credit_cents])=>({role,debit_cents,credit_cents})):null,
+     accrual_proposal:source.transition==='POST_CUTOVER'?roles.filter(([,d,c])=>d||c).map(([role,debit_cents,credit_cents])=>({role,debit_cents,credit_cents})):null,
      events:rows,warnings,official_vat_return:false,production_posting:false};
  }
- return {preview};
+ return {preview,practiceTaxCode};
 })();

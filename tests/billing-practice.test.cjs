@@ -66,3 +66,42 @@ test('existing version-one practice records remain intact when naming the test c
  const next=await issue(a,P,P.companies[1].account_id);assert.equal(next.invoice.invoice_number,'TEST-900002');assert.equal(next.invoice.seller_snapshot_json.name,'Spara TEST Oy');
  assert.equal((await a.rpc('accounting.cashVatTestJournal',{invoice_id:s.invoice.invoice_id,as_of:'2027-01-01'})).deferred_output_vat_cents,2550);
 });
+
+test('practice expense selection is per purchase and immutable after posting; all domestic practice rates and matching',async()=>{
+ const {P,a,map}=fixture(),[c]=P.companies,expenses=P.expenseAccounts;
+ const originals=[];
+ for(const [rate,vat,code] of [[2550,2550,expenses[1].code],[1350,1350,expenses[2].code],[1000,1000,expenses[3].code],[0,0,expenses[4].code]]){
+  const r=await a.receive(c.account_id,10000,'RECEIPT',rate);
+  assert.equal(r.intake.review_status,'READY_FOR_AP_TEST');assert.equal(r.intake.source_json.supplier_vat_cents,vat);
+  const p=await a.accept(r.intake.intake_id,code),id=p.purchase.purchase_id;
+  assert.equal(p.purchase.source_json.vat_bps,rate);
+  const q=await a.rpc('accounting.cashVatPurchaseProposals',{purchase_id:id,as_of:'2027-01-01'});
+  assert.equal(q.proposals[0].lines.find(l=>l.role==='expense').account_code,code);
+  assert.equal(q.proposals[0].lines.find(l=>l.role==='expense').debit_cents,10000);
+  await postBuy(a,id,'ACCRUAL');await assert.rejects(a.chooseExpense(id,expenses[5].code),/Kirjattua/);
+  const wrong=await a.simulateBank(10000+vat-1);
+  await assert.rejects(a.matchBank(r.intake.intake_id,wrong.external_transaction_id),/ei täsmää/);
+  const b=await a.simulateBank(10000+vat);const m=await a.matchBank(r.intake.intake_id,b.external_transaction_id);
+  assert.equal(m.event.gross_cents,10000+vat);assert.equal(m.match.external_transaction_id,b.external_transaction_id);
+  assert.equal((await a.matchBank(r.intake.intake_id,b.external_transaction_id)).duplicate,true);
+  await postBuy(a,id,'PAYMENT');
+  const j=await a.rpc('accounting.cashVatPurchaseJournal',{purchase_id:id,as_of:'2027-01-01'});
+  assert.equal(j.deductible_input_vat_cents,vat);assert.equal(j.deferred_input_vat_cents,0);assert.equal(j.expense_net_debit_cents,10000);
+  originals.push({id,intake:r.intake.intake_id,b});
+ }
+ const state=await a.read();assert.equal(state.tables.CashPurchaseIntakeBank.length,4);assert.equal(state.tables.CashVatPurchaseEvents.length,4);
+ await assert.rejects(a.matchBank(originals[1].intake,originals[0].b.external_transaction_id),/jo täsmäytetty/);
+ const j=await a.rpc('accounting.cashVatMonthlyReconciliation',{period_id:'2027-01'});assert.equal(j.packet.deductible_input_vat_cents,4900);
+ const reload=fixture(map).a;assert.equal((await reload.read()).practiceBank.length,8);
+ for(const {id} of originals)assert.equal((await reload.rpc('accounting.cashVatPurchaseJournal',{purchase_id:id,as_of:'2027-01-01'})).expense_net_debit_cents,10000);
+ const r=await reload.receive(c.account_id,10000),p=await reload.accept(r.intake.intake_id);const id=p.purchase.purchase_id;await reload.chooseExpense(id,expenses[5].code);await postBuy(reload,id,'ACCRUAL');
+ assert.equal((await reload.rpc('accounting.cashVatPurchaseJournal',{purchase_id:id,as_of:'2027-01-01'})).entries[0].proposal_json.lines[0].account_code,expenses[5].code);
+});
+
+test('reduced-rate invoice partial payment recognizes only paid VAT in the payment month',async()=>{
+ const {P,a}=fixture(),r=await a.receive(P.account,10000,'INVOICE',1350),p=await a.accept(r.intake.intake_id,P.expenseAccounts[3].code),id=p.purchase.purchase_id;
+ await postBuy(a,id,'ACCRUAL');assert.equal((await a.rpc('accounting.cashVatMonthlyReconciliation',{period_id:'2027-01'})).packet.deductible_input_vat_cents,0);
+ await a.setDate('2027-02-01');const b=await a.simulateBank(5675);await a.matchBank(r.intake.intake_id,b.external_transaction_id);await postBuy(a,id,'PAYMENT');
+ const j=await a.rpc('accounting.cashVatPurchaseJournal',{purchase_id:id,as_of:'2027-02-01'});assert.equal(j.deductible_input_vat_cents,675);assert.equal(j.deferred_input_vat_cents,675);assert.equal(j.expense_net_debit_cents,10000);
+ assert.equal((await a.rpc('accounting.cashVatMonthlyReconciliation',{period_id:'2027-02'})).packet.deductible_input_vat_cents,675);
+});
