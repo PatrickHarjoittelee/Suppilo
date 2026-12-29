@@ -95,7 +95,7 @@ peruutti suorituksen.
 
 Node 22+:
 
-    node --test tests/billing-gateway.test.cjs
+    node --test tests/billing-gateway.test.cjs tests/billing-native-gateway-integration.test.cjs
 
 Testit käyttävät oikeaa paikallista HTTP:ta, yhteistä politiikkakoodia,
 Apps Script -wrapperia VM:ssä, olemassa olevaa BillingCore-moottoria
@@ -104,7 +104,7 @@ Googlella ei ole testissä oikeita tunnuksia. Testaa erityisesti vieras
 origin, puuttuva token, väärä Google-sub, väärä audience/issuer/expiry,
 estetty metodi, synteettinen asiakas, aikakatkaisu, epäkelpo vaste,
 väärä PROD-ympäristö, operaation tarkistus ja samaan request_id:hen sidottu
-yksi TEST-laskunumero. Nykyiset muut billing-testit edelleen CI:ssä.
+yksi TEST-laskunumero. Yhteistesti käyttää lisäksi CRM:n varsinaista eristettyä selaintransporttia, oikeaa localhost-HTTP-palvelua, TEST-wrapperia ja Core-moottoria; se varmistaa asiakashakemiston, luonnoksen, esikatselun, katkenneen vahvistuksen palautumisen ilman uutta numeroa ja täyden hyvityksen. Oikeaa Google-ID-tokenia tai Sheets/Drive-verkkoa ei käytetä. Nykyiset muut billing-testit edelleen CI:ssä.
 
 ## Todellisen Google TEST -yhteyden käyttöönottovalmius
 
@@ -149,10 +149,11 @@ tuotanto- tai TEST Apps Script -projektia, OAuth-suostumusta tai Drivea.
    scripts.run ei tue service accountia. Google GIS ID-tokenin verifierille
    erillinen web client. Salli siinä täsmällinen CRM-origin, ei jokeria.
 6. Asenna lukittu, katselmoitu riippuvuussarja ennen käyttöönottoa.
-   Package.json lukitsee suoran Google-kirjastoversion; generoi ja
-   katselmoi vielä package-lock.json valitulla Node/NPM buildilla,
-   käytä npm ci ja tarkista riippuvuuksien turvallisuus ennen
-   verkkoon julkaisemista. Prototyypin paikallistesti ei tarvitse NPM-asennusta.
+   Package.json ja package-lock.json lukitsevat Google-kirjaston ja
+   sen riippuvuudet; CI tarkistaa asennuksen npm ci -komennolla ja
+   OAuth2Clientin tarvittavat metodit ilman Google-yhteyttä.
+   Tarkista npm audit ja riippuvuuksien turvallisuus uudelleen ennen
+   verkkoon julkaisemista. Synteettinen paikallistesti ei vaadi NPM-asennusta.
 7. Valitse omistajan hyväksymä HTTPS-palvelualusta, esimerkiksi erillinen
    Cloud Run -testipalvelu. Internetissä saavutettava endpoint on edelleen
    omistajatunnisteella suojattu. Älä ota käyttöön mitään verkkojulkaisua,
