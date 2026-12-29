@@ -181,3 +181,31 @@ production cash posting, tax filing or bank payment is enabled.
 
 Cross-year TEST approvals additionally require the reviewed year in private
 `journal_cross_year_reviewed:["YYYY"]`; this is not a production eligibility election.
+
+## TEST bank-to-clearing
+In isolated TEST, arm `BILLING_TEST_CASH_BANK_SETUP_ENABLED=true`, invoke
+`setupBillingCashVatBankTest()`, and leave the one-shot property false.
+Adds only `CashVatBankEntries`. Private TEST policy also requires
+`journal_bank_test_enabled:true` and
+`journal_bank_accounts:{"SYNTHETIC-EXTERNAL-KEY":"TEST-BANK-CODE"}`.
+Each mapped bank account must be an active verified chart code distinct
+from all sales roles. Enable `journal_bank_required:true` on new integrated
+TEST workflows to require an approved bank entry before any allocation or
+reversal approval. No production migration or activation.
+
+For imported synthetic `payments.import` events, accountant/owner calls:
+* `accounting.cashVatBankProposal {payment_id}` — balanced exact signed
+  bank / clearing proposal, fingerprint, status, can_approve.
+* `accounting.approveCashVatBank {payment_id,fingerprint,confirm_post:true,review_reason}`
+  — one immutable approved entry per payment; reversal requires its original
+  bank entry and opposite amount. Duplicate and lost-response replay are safe.
+* `accounting.cashVatBankReconciliation {payment_id}` — posted bank amount,
+  allocated and approved allocated amounts, unmatched and pending approval,
+  signed clearing balance and reconciled flag. Multiple allocations only clear
+  their respective amounts; bank total is posted exactly once. Reconciliation
+  is not a VAT return or actual bank connection.
+
+Booking/value date discrepancies and unmapped bank accounts fail closed.
+A negative bank event currently supports exact prior incoming-payment reversal
+only, not a supplier payment or customer refund. Purchase-side payment evidence,
+refunds and real bank reconciliation remain separate production gates.
