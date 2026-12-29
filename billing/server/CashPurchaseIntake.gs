@@ -122,7 +122,7 @@ const BillingPurchaseIntake_=(()=>{
        const prior=t.CashPurchaseIntakeBank.find(x=>bankKey(x,s));
        if(prior){if(prior.intake_id!==r.intake_id||prior.source_hash!==sh)fail('Sama pankkitapahtuma, eri tositelähde tai sisältö','CONFLICT');return commit(r.intake_id,{test_only:true,bank_match:prior,duplicate:true},'DUPLICATE_INTAKE_BANK');}
        need(r.source_json.currency==='EUR'&&r.document_kind!=='CREDIT'&&t.CashPurchaseIntakeBank.filter(x=>x.intake_id===r.intake_id).reduce((a,x)=>a+x.amount_cents,0)+s.amount_cents<=r.source_json.gross_cents,'Maksun kohdistus ylittää tositteen tai vaatii erilliskäsittelyn');
-       need(!t.Payments.some(x=>bankKey(x,s))&&!(t.CashVatExceptionEvidence||[]).some(x=>bankKey(x,s)),'Sama pankkitapahtuma on toisessa tositelähteessä');
+       need(!(t.CashVatOpeningSettlements||[]).some(x=>bankKey(x,s))&&!t.Payments.some(x=>bankKey(x,s))&&!(t.CashVatExceptionEvidence||[]).some(x=>bankKey(x,s)),'Sama pankkitapahtuma on toisessa tositelähteessä');
        const apEvent=(t.CashVatPurchaseEvents||[]).find(x=>bankKey(x,s));
        if(apEvent)need(r.purchase_id===apEvent.purchase_id&&apEvent.event_type==='PAYMENT'&&apEvent.gross_cents===s.amount_cents&&apEvent.source===s.source&&apEvent.event_date===s.booking_date&&apEvent.evidence_sha256===s.evidence_sha256,'Sama pankkitapahtuma on toisessa ostossa');
        need(!t.CashPurchaseIntakeBank.some(x=>x.evidence_id===s.evidence_id||x.evidence_sha256===s.evidence_sha256),'Sama pankkitodiste on jo käytetty');

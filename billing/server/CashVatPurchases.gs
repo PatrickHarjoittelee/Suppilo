@@ -163,7 +163,7 @@ const BillingCashVatPurchases_=(()=>{
              !t.CashVatPurchaseEvents.some(x=>x.event_type==='CREDIT'&&(x.evidence_id===s.evidence_id||x.evidence_sha256===s.evidence_sha256||lookup(t,x.purchase_id).supplier_key===purchase.supplier_key&&x.source_json.document_number===s.document_number)),'Sama hyvitystositteeseen liittyvä lähde on jo tallennettu');
          }else{
            if(typeof BillingPurchaseIntake_!=='undefined')BillingPurchaseIntake_.guardPayment(t,purchase,s);
-           need(!t.Payments.some(x=>naturalBank(x,s))&&!(t.CashVatExceptionEvidence||[]).some(x=>naturalBank(x,s)),'Pankkitapahtuma on jo käytetty toiseen kirjaukseen');
+           need(!(t.CashVatOpeningSettlements||[]).some(x=>typeof BillingCashVatOpening_!=='undefined'&&BillingCashVatOpening_.bankKey(x,s))&&!t.Payments.some(x=>naturalBank(x,s))&&!(t.CashVatExceptionEvidence||[]).some(x=>naturalBank(x,s)),'Pankkitapahtuma on jo käytetty toiseen kirjaukseen');
          }
          if(s.reverses_payment_id){const orig=evs.find(x=>x.event_id===s.reverses_payment_id);need(orig?.event_type==='PAYMENT'&&orig.gross_cents===-s.amount_cents&&orig.external_account_key===s.external_account_key&&!evs.some(x=>x.reverses_event_id===orig.event_id),'Peruutuksen on vastattava alkuperäistä ostomaksua täsmälleen');}
          if(s.refunds_credit_id){const orig=evs.find(x=>x.event_id===s.refunds_credit_id);need(orig?.event_type==='CREDIT','Palautus vaatii alkuperäisen hyvityslähteen');}
@@ -177,7 +177,8 @@ const BillingCashVatPurchases_=(()=>{
        const approve=m==='accounting.approveCashVatPurchaseEvent';keys(p,['purchase_id','as_of',...(approve?['source_key','fingerprint','confirm_post','review_reason']:[])]);
        const asOf=date(p.as_of??day);need(asOf<=day,'Tulevaa tapahtumaa ei voi kirjata');
        const result=proposals(t,e,purchase,policy,chart,asOf,day),qs=result.proposals,rows=postedRows(t,purchase,qs);
-       const open=q=>chart.periods.some(x=>x.period_id===q.vat_period_id&&x.status==='OPEN')&&(q.accounting_date.slice(0,4)===String(policy.eligibility_year)||policy.journal_cross_year_reviewed?.includes(q.accounting_date.slice(0,4))===true);
+       const openingPosted=()=>policy.opening_register_required!==true||(typeof BillingCashVatOpening_!=='undefined'&&BillingCashVatOpening_.enabled(t,e.mode,e.owner,actor)&&BillingCashVatOpening_.hasVerifiedOpening(t,e,policy,day));
+       const open=q=>openingPosted()&&chart.periods.some(x=>x.period_id===q.vat_period_id&&x.status==='OPEN')&&(q.accounting_date.slice(0,4)===String(policy.eligibility_year)||policy.journal_cross_year_reviewed?.includes(q.accounting_date.slice(0,4))===true);
        if(m==='accounting.cashVatPurchaseProposals')return {test_only:true,purchase_id:purchase.purchase_id,as_of:asOf,projection:result.projection,proposals:qs.map((q,n)=>({...q,status:n<rows.length?'POSTED_TEST':'PROPOSED',review_required:n>=rows.length,can_approve:n===rows.length&&open(q)}))};
        if(m==='accounting.cashVatPurchaseJournal'){
          const ids=[...new Set(rows.map(r=>r.vat_period_id))].sort();
