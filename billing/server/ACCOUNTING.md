@@ -103,3 +103,37 @@ tuotannossa hyväksyttyjä kirjauksia, tositekohtaista verokautta ja
 verokäsittelyä (ei oletusta kirjanpitokauden tai laskupäivän yhtäläisyydestä),
 ja ottaa huomioon verokauden hyväksytyt myynnin ja ostojen ALV-tilit sekä
 oikaisut. Ei ilmoituksen tai veron automaattista lähettämistä.
+
+## Omistajan kertaluonteinen Google TEST -rehearsal
+
+Käytä vain nykyistä erillistä synteettistä TEST-projektia, älä PROD-projektia.
+Asenna tätä PR:ää vastaavat tiedostot TESTiin. Aseta ensin
+`BILLING_TEST_JOURNAL_SETUP_ENABLED=true` ja suorita editorissa
+`setupBillingJournalTest` (lisää valinnaisen JournalEntries-taulun, ei laskuja).
+Varmista, että setup-lippu on palautunut falseen. Sen jälkeen aseta
+`BILLING_TEST_JOURNAL_SMOKE_ENABLED=true` ja suorita editorissa
+`runBillingJournalSmokeTest`. Se:
+
+- tarkistaa TEST-omistajan ja aiemmin määrätyn synteettisen CRM-asiakkaan;
+- tallentaa erillisen pysyvän synteettisen suunnitelman ja pyyntötunnisteet;
+  ei muuta tai tyhjennä aiempaa 100/40/10 € -testiketjua;
+- luo oman 125,50 € myyntilaskun ja 50,20 € + 75,30 € hyvitykset,
+  tarkistaa ehdotukset ja hyväksyy ne vain TEST-merkinnällä;
+- lukee journal-rivit takaisin: nettomyynti 10000 → 6000 → 0 senttiä,
+  ALV 2550 → 1530 → 0 senttiä, kolme ainutlaatuista kirjausta,
+  uusi pyyntötunniste samalle laskulle ei tee uutta kirjausta;
+- varmistaa aiemman ketjun laskujen, maksujen, kohdistusten, viennin,
+  lähetyshistorian ja muiden journal-rivien muuttumattomuuden;
+- palauttaa journalin TEST-kirjauslipun ja kertaluvan falseen. Tarkista
+  molemmat myös, jos Google antaa epävarman kirjoitusvastauksen.
+
+Testi luo oman synteettisen tilikartan vain, jos sitä ei vielä ole.
+Se ei korvaa erilaista olemassa olevaa tilikarttaa. Kertaalleen aloitettu
+suunnitelma säilyy yksityisenä; virheen jälkeen saman päivän uusinta käyttää
+täsmälleen samoja pyyntötunnisteita. Älä poista tai nollaa suunnitelmaa
+uuden ajon saamiseksi. Eri päivänä tapahtuva uusinta estetään, jotta
+testilaskun ja hyvitysten ajoitus ei muutu kesken ajon. Tulostus sisältää
+vain synteettiset summat ja onnistumisliput, ei henkilötietoja tai tunnisteita.
+Paikallinen integraatiotesti käyttää oikeaa RPC- ja Sheets-sovitinkoodia
+mockatuilla Google-palveluilla; Google-rehearsalin tulos on varmennettava
+erikseen. Testin toteutus ei ole virallinen ALV-ilmoituksen laskenta.

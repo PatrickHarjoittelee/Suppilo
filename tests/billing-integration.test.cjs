@@ -77,7 +77,7 @@ function setup(){
     DriveApp:{getFolderById:id=>{assert.equal(id,'TEST-ARCHIVE');return mockFolder;}},
     GmailApp:{sendEmail:()=>assert.fail('no real mail')},MailApp:{sendEmail:()=>assert.fail('no real mail')}
   });
-  const api=vm.runInContext(script+'\n;({rpc:billingRpc,setup:setupBillingTest_,read:billingReadTables_,smoke:runBillingSmokeTest_,manualSmoke:runBillingSmokeTest})',context);
+  const api=vm.runInContext(script+'\n;({rpc:billingRpc,setup:setupBillingTest_,read:billingReadTables_,smoke:runBillingSmokeTest_,manualSmoke:runBillingSmokeTest,journalSetup:setupBillingJournalTest,journalSmoke:runBillingJournalSmokeTest})',context);
   function rpc(method,params,request_id=crypto.randomUUID()){return clone(api.rpc({method,params,request_id,api_version:1}));}
   function ok(...args){const r=rpc(...args);assert.equal(r.ok,true,JSON.stringify(r));return r.data;}
   function tables(){return clone(api.read('BILL-TEST',metadata('BILL-TEST').sheets.map(s=>s.properties)));}
@@ -343,4 +343,42 @@ test('#203 editor-visible one-shot smoke wrapper requires explicit owner TEST ar
   s.props.BILLING_TEST_SMOKE_ENABLED='true';s.actor(viewer);assert.throws(()=>s.api.manualSmoke(),/Vain testinomistaja/);assert.equal(s.writes,0);
   s.actor(owner);assert.equal(s.api.manualSmoke().balance_cents,5000);assert.equal(s.props.BILLING_TEST_SMOKE_ENABLED,'false');
   assert.throws(()=>s.api.manualSmoke(),/Manuaalista testiajoa ei ole sallittu/);
+});
+
+test('#232 actual owner-only journal rehearsal preserves prior synthetic smoke chain and verifies VAT reversals',()=>{
+ const s=setup();
+ s.props.BILLING_TEST_SMOKE_ENABLED='true';const previous=s.api.manualSmoke();
+ assert.equal(previous.balance_cents,5000);
+ const before=s.tables();
+ s.props.BILLING_TEST_JOURNAL_SETUP_ENABLED='true';s.api.journalSetup();
+ assert.equal(s.props.BILLING_TEST_JOURNAL_SETUP_ENABLED,'false');assert.equal(s.tables().JournalEntries.length,0);
+ assert.throws(()=>s.api.journalSmoke(),/Manuaalista kirjanpitotestiä/);
+ s.props.BILLING_TEST_JOURNAL_SMOKE_ENABLED='true';
+ s.actor(viewer);assert.throws(()=>s.api.journalSmoke(),/Vain testinomistaja/);s.actor(owner);
+ const result=clone(s.api.journalSmoke());
+ assert.deepEqual(result.output_vat_cents,[2550,1530,0]);assert.deepEqual(result.net_sales_cents,[10000,6000,0]);
+ assert.equal(result.duplicate_post_blocked,true);assert.equal(result.unrelated_chain_unchanged,true);
+ assert.equal(s.props.BILLING_TEST_JOURNAL_SMOKE_ENABLED,'false');
+ const after=s.tables();assert.equal(after.Settings.find(r=>r.key==='accounting_journal_test_enabled').value_json,false);
+ assert.equal(after.Invoices.length,before.Invoices.length+3);
+ for(const table of ['Invoices','InvoiceRows','CreditNotes'])assert.deepEqual(after[table].slice(0,before[table].length),before[table]);
+ for(const table of ['Payments','PaymentAllocations','Dispatches','ExportBatches'])assert.deepEqual(after[table],before[table]);
+ assert.equal(after.JournalEntries.length,3);assert.equal(s.archives,1);
+ assert.equal(s.ok('reskontra.summary',{}).open_cents,5000);
+ const operations=after.Operations.length;
+ s.props.BILLING_TEST_JOURNAL_SMOKE_ENABLED='true';
+ assert.deepEqual(clone(s.api.journalSmoke()),result);assert.equal(s.tables().Operations.length,operations);assert.equal(s.tables().JournalEntries.length,3);
+ assert.ok(s.mutations.every(id=>id==='BILL-TEST'));assert.ok(!s.reads.includes('PROD-NEVER-OPEN'));
+});
+test('#232 journal smoke disarms on failure, same persisted plan resumes without duplicate source',()=>{
+ const s=setup();s.api.setup();s.props.BILLING_TEST_JOURNAL_SETUP_ENABLED='true';s.api.journalSetup();
+ s.props.BILLING_TEST_JOURNAL_SMOKE_ENABLED='true';
+ // First mutation is config, next draft write commits then response is lost.
+ s.fail(2,true);
+ assert.throws(()=>s.api.journalSmoke(),/Kirjanpitotesti keskeytyi: invoices.createDraft/);
+ assert.equal(s.props.BILLING_TEST_JOURNAL_SMOKE_ENABLED,'false');assert.equal(s.tables().Settings.find(r=>r.key==='accounting_journal_test_enabled').value_json,false);
+ const plan=s.props.BILLING_TEST_JOURNAL_SMOKE_PLAN;
+ s.props.BILLING_TEST_JOURNAL_SMOKE_ENABLED='true';const r=clone(s.api.journalSmoke());
+ assert.equal(r.journal_entries,3);assert.equal(s.props.BILLING_TEST_JOURNAL_SMOKE_PLAN,plan);
+ assert.equal(s.tables().Invoices.length,3);assert.equal(s.tables().JournalEntries.length,3);
 });
