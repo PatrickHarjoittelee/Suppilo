@@ -1131,3 +1131,76 @@ test('#232 all opening and settlement APIs and migration denied in synthetic PRO
  for(const method of ['accounting.recordCashVatOpening','accounting.cashVatOpeningProposal','accounting.approveCashVatOpening','accounting.cashVatOpeningStatus','accounting.recordCashVatOpeningSettlement','accounting.recordCashVatOpeningAllocation','accounting.cashVatOpeningSettlementProposals','accounting.approveCashVatOpeningSettlement'])assert.equal(s.rpc(method,{}).ok,false);
  assert.equal(s.writes,writes);assert.deepEqual(s.books.get('BILL-PROD-SYNTHETIC'),target);
 });
+
+test('#232 source-independent opening JSON/CSV dry-run and canonical/CAMT bank previews are read-only and catch duplicates/mismatches',()=>{
+ const s=setup();s.api.setup();
+ for(const [key,fn] of [['BILLING_TEST_CASH_VAT_SETUP_ENABLED','cashVatSetup'],['BILLING_TEST_CASH_BANK_SETUP_ENABLED','cashBankSetup'],['BILLING_TEST_CASH_EXCEPTION_SETUP_ENABLED','cashExceptionSetup'],
+  ['BILLING_TEST_CASH_PURCHASE_SETUP_ENABLED','cashPurchaseSetup'],['BILLING_TEST_PURCHASE_INTAKE_SETUP_ENABLED','purchaseIntakeSetup'],['BILLING_TEST_CASH_OPENING_SETUP_ENABLED','cashOpeningSetup']]){
+   s.props[key]='true';s.api[fn]();
+ }
+ const put=(key,v)=>{const rs=s.books.get('BILL-TEST').sheets.find(x=>x.title==='Settings').rows,old=rs.find(x=>x[0]===key);if(old)old[1]=JSON.stringify(v);else rs.push([key,JSON.stringify(v),1,'2027-01-31T10:00:00Z',owner]);};
+ const journal_accounts=Object.fromEntries(['receivables','sales_income','deferred_output_vat','output_vat','bank_clearing'].map(r=>[r,'TEST-'+r]));
+ const purchase_accounts=Object.fromEntries(['expense','payables','deferred_input_vat','deductible_input_vat'].map(r=>[r,'TEST-'+r]));
+ const policy={basis:'CASH',preview_enabled:true,eligibility_verified:true,consistent_sales_and_purchases:true,statutory_calendar_turnover_cents:10000,eligibility_year:'2027',transition_date:'2027-01-01',
+   journal_test_enabled:true,journal_bank_test_enabled:true,journal_exception_test_enabled:true,purchase_journal_test_enabled:true,opening_register_test_enabled:true,opening_fiscal_year_start:'2027-01-01',
+   opening_import_preview_test_enabled:true,bank_import_preview_test_enabled:true,journal_chart_verified:true,journal_chart_id:'SYNTHETIC-PREVIEW-CHART',journal_accounts,purchase_accounts,
+   journal_chart_accounts:[...Object.values(journal_accounts),...Object.values(purchase_accounts),'TEST-BANK','TEST-EQUITY'].map(code=>({code})),journal_bank_accounts:{'SYNTHETIC-BANK':'TEST-BANK'},
+   opening_balance_sheet_accounts:{[journal_accounts.receivables]:'ASSET',[purchase_accounts.payables]:'LIABILITY',[journal_accounts.deferred_output_vat]:'LIABILITY',[purchase_accounts.deferred_input_vat]:'ASSET',[journal_accounts.output_vat]:'LIABILITY',[purchase_accounts.deductible_input_vat]:'ASSET',[journal_accounts.bank_clearing]:'ASSET','TEST-BANK':'ASSET','TEST-EQUITY':'EQUITY'},
+   journal_periods:[{period_id:'2027-01',status:'OPEN'}]};
+ put('accounting_sales_v1',{basis:'CASH'});put('accounting_cash_policy_v1',policy);put('purchase_intake_v1',{test_enabled:true});
+ const config=s.ok('accounting.journalConfig',{});assert.equal(config.cash_opening_import_preview_test_only,true);assert.equal(config.cash_bank_import_preview_test_only,true);
+ const fixtureText=name=>fs.readFileSync(path.join(__dirname,'fixtures/billing/import-preview',name),'utf8'),digest=x=>crypto.createHash('sha256').update(x).digest('hex');
+ const openingText=fixtureText('opening-source.json'),json={format:'JSON',text:openingText,expected_sha256:{opening_json:digest(openingText)}};
+ const csvText={metadata_json:fixtureText('opening-metadata.json'),trial_csv:fixtureText('opening-trial.csv'),open_items_csv:fixtureText('opening-items.csv'),bank_balances_csv:fixtureText('opening-banks.csv')};
+ const csv={format:'CSV_BUNDLE',delimiter:';',...csvText,expected_sha256:Object.fromEntries(Object.entries(csvText).map(([k,v])=>[k,digest(v)]))};
+ const writes=s.writes,snapshot=s.snapshot(),a=s.ok('accounting.previewCashVatOpeningImport',json),b=s.ok('accounting.previewCashVatOpeningImport',csv);
+ assert.equal(a.source_hash,b.source_hash);assert.deepEqual(a.source,b.source);assert.equal(a.summary.trial_debit_cents,28530);assert.equal(a.summary.open_receivables_cents,7530);assert.equal(a.summary.open_payables_cents,7530);assert.equal(a.summary.bank_opening_cents,20000);
+ assert.equal(a.can_record,true);assert.equal(a.can_apply,false);assert.equal(a.production_posting,false);assert.equal(s.writes,writes);assert.deepEqual(s.snapshot(),snapshot);
+ assert.equal(s.rpc('accounting.previewCashVatOpeningImport',{...json,expected_sha256:{opening_json:'0'.repeat(64)}}).ok,false);
+ assert.equal(s.rpc('accounting.previewCashVatOpeningImport',{format:'JSON',text:openingText.replace('"cutover_date": "2027-01-01"','"cutover_date":"2027-01-01","cutover_date":"2027-01-02"')}).ok,false);
+ assert.equal(s.rpc('accounting.previewCashVatOpeningImport',{...csv,trial_csv:csv.trial_csv.replace('debit_cents;credit_cents','debit_cents;debit_cents'),expected_sha256:undefined}).ok,false);
+ assert.equal(s.rpc('accounting.previewCashVatOpeningImport',{...csv,trial_csv:csv.trial_csv.replace('7530','75,30'),expected_sha256:undefined}).ok,false);
+ assert.equal(s.rpc('accounting.previewCashVatOpeningImport',{...csv,expected_sha256:{trial_csv:digest(csv.trial_csv)}}).ok,false);
+ assert.equal(s.writes,writes);
+ const review={confirm_review:true,review_reason:'Synthetic dry-run review'};
+ assert.equal(s.rpc('accounting.recordCashVatOpening',{source:a.source,expected_source_hash:'0'.repeat(64),...review}).error.code,'CONFLICT');
+ s.ok('accounting.recordCashVatOpening',{source:a.source,expected_source_hash:a.source_hash,...review});
+ const duplicate=s.ok('accounting.previewCashVatOpeningImport',csv);assert.equal(duplicate.duplicate,true);
+ const changed=clone(a.source);changed.closing_evidence_sha256=digest('synthetic changed close');
+ const changedPreview=s.ok('accounting.previewCashVatOpeningImport',{format:'JSON',text:JSON.stringify(changed)});
+ assert.equal(changedPreview.can_record,false);assert.ok(changedPreview.blockers.includes('EXISTING_OPENING_DIFFERENT_SOURCE'));
+ // Existing synthetic sale import and linked intake/AP payment prove exact
+ // duplicate identities across lanes without importing any preview rows.
+ s.ok('payments.import',{source:'SYNTHETIC',batch_id:'SYNTHETIC-PREVIEW-IN',transactions:[{external_account_key:'SYNTHETIC-BANK',external_transaction_id:'SYNTHETIC-BANK-IN',amount_cents:5020,booking_date:'2027-01-02',reference:'12345'}]});
+ const proof=id=>({evidence_id:'SYNTHETIC-'+id,evidence_sha256:digest('synthetic '+id)});
+ const supplier={supplier_legal_key:'SYNTHETIC-PREVIEW-SUPPLIER',supplier_country:'FI',supplier_identity_verified:true,document_number:'SYNTHETIC-PREVIEW-AP-DOC',document_kind:'INVOICE',document_date:'2027-01-03',performance_date:'2027-01-03',currency:'EUR',gross_cents:12550,supplier_vat_cents:2550,reverse_charge:false,deduction:'FULL',ordinary:true,tax_lines:[{gross_cents:12550,supplier_vat_cents:2550,vat_bps:2550}]};
+ const docProof=proof('PREVIEW-ORIGINAL'),stage=s.ok('accounting.recordPurchaseIntake',{source:supplier,evidence:{channel:'ORIGINAL',...docProof},...review});
+ const payment={source:'SYNTHETIC',external_account_key:'SYNTHETIC-BANK',external_transaction_id:'SYNTHETIC-BANK-OUT',amount_cents:2510,booking_date:'2027-01-03',value_date:'2027-01-03',reference:'SYNTHETIC-AP-REF',...proof('PREVIEW-AP-BANK')};
+ s.ok('accounting.matchPurchaseIntakeBank',{intake_id:stage.intake.intake_id,bank:payment,...review});
+ const ap=s.ok('accounting.recordCashVatPurchase',{source:{document_kind:'INVOICE',supplier_key:supplier.supplier_legal_key,document_number:supplier.document_number,...docProof,invoice_date:supplier.document_date,performance_date:supplier.performance_date,gross_cents:12550,vat_cents:2550,currency:'EUR',domestic:true,ordinary:true,fully_deductible:true,tax_code:'FI_STANDARD',vat_bps:2550},...review});
+ s.ok('accounting.recordCashVatPurchasePayment',{purchase_id:ap.purchase.purchase_id,payment,...review});
+ const bankText=fixtureText('bank-statement.csv'),xmlText=fixtureText('bank-statement.camt053.xml'),statement=JSON.parse(fixtureText('bank-statement-metadata.json'));
+ const bankArgs={format:'CSV',text:bankText,delimiter:';',statement,expected_sha256:digest(bankText)},xmlArgs={format:'CAMT053',text:xmlText,expected_sha256:digest(xmlText)};
+ const before=s.snapshot(),beforeWrites=s.writes,x=s.ok('accounting.previewCashVatBankStatement',bankArgs),y=s.ok('accounting.previewCashVatBankStatement',xmlArgs);
+ assert.equal(x.statement_hash,y.statement_hash);assert.equal(x.balance_reconciled,true);assert.equal(x.movement_cents,3510);assert.equal(x.duplicate_count,2);assert.equal(x.new_count,1);assert.equal(x.conflict_count,0);
+ assert.equal(x.transactions[1].matches.length,2);assert.ok(x.transactions.slice(0,2).every(t=>t.review_reasons.includes('EXISTING_SOURCE_POSTING_REVIEW')&&t.matches.every(m=>m.posting_entry_present===false)));assert.ok(x.transactions[2].review_reasons.includes('BOOKING_VALUE_DATE_REVIEW'));assert.ok(x.transactions[2].review_reasons.includes('UNMATCHED_REFERENCE_REVIEW'));assert.equal(x.can_apply,false);
+ const mismatch=s.ok('accounting.previewCashVatBankStatement',{...bankArgs,statement:{...statement,closing_balance_cents:23511}});
+ assert.equal(mismatch.balance_difference_cents,1);assert.ok(mismatch.blockers.includes('STATEMENT_BALANCE_MISMATCH'));assert.equal(mismatch.ready_for_owner_review,false);
+ const conflict=s.ok('accounting.previewCashVatBankStatement',{...bankArgs,text:bankText.replace(';5020;',';5021;'),expected_sha256:undefined,statement:{...statement,closing_balance_cents:23511}});
+ assert.equal(conflict.balance_reconciled,true);assert.equal(conflict.conflict_count,1);assert.ok(conflict.blockers.includes('BANK_SOURCE_CONFLICT'));
+ assert.equal(s.rpc('accounting.previewCashVatBankStatement',{...bankArgs,expected_sha256:'0'.repeat(64)}).ok,false);
+ assert.equal(s.rpc('accounting.previewCashVatBankStatement',{format:'CAMT053',text:xmlText.replace('<Document','<!DOCTYPE x [<!ENTITY x SYSTEM "file:///test">]><Document')}).ok,false);
+ assert.equal(s.rpc('accounting.previewCashVatBankStatement',{format:'CAMT053',text:xmlText.replace('<Othr><Id>SYNTHETIC-BANK</Id></Othr>','<IBAN>FI00000000000000</IBAN>')}).ok,false);
+ assert.equal(s.rpc('accounting.previewCashVatBankStatement',{format:'CAMT053',text:xmlText.replace('</TxDtls>','</TxDtls><TxDtls/>')}).ok,false);
+ assert.equal(s.rpc('accounting.previewCashVatBankStatement',{format:'CAMT053',text:xmlText.replace('SYNTHETIC-BANK-OUT','SYNTHETIC-BANK-IN')}).ok,false);
+ assert.equal(s.writes,beforeWrites);assert.deepEqual(s.snapshot(),before);
+ assert.ok(s.mutations.every(id=>id==='BILL-TEST'));assert.ok(!s.reads.includes('PROD-NEVER-OPEN'));
+});
+
+test('#232 dry-run opening and bank import previews denied in synthetic PROD before any write',()=>{
+ const s=setup();s.api.setup();const initial=s.snapshot(),target=clone(initial);target.title='SUPPILO BILLING PROD';s.books.set('BILL-PROD-SYNTHETIC',target);
+ s.books.set('CRM-PROD-SYNTHETIC',{title:'CUSTOM SYNTHETIC PROD CRM',sheets:clone(s.crmBefore)});
+ Object.assign(s.props,{BILLING_ENVIRONMENT:'PROD',BILLING_PROD_MANUAL_ENABLED:'true',BILLING_PROD_TEST_VERIFIED:'true',BILLING_PROD_SHEET_ID:'BILL-PROD-SYNTHETIC',CRM_PRODUCTION_SHEET_ID:'CRM-PROD-SYNTHETIC',BILLING_PROD_OWNER:owner,BILLING_PROD_CRM_TITLE:'CUSTOM SYNTHETIC PROD CRM',BILLING_PROD_ARCHIVE_FOLDER_ID:'SYNTHETIC-PROD-ARCHIVE',BILLING_PROD_EARLIEST_ISSUE_DATE:'2027-01-01'});
+ const writes=s.writes;for(const method of ['accounting.previewCashVatOpeningImport','accounting.previewCashVatBankStatement'])assert.equal(s.rpc(method,{}).ok,false);
+ assert.equal(s.writes,writes);assert.deepEqual(s.books.get('BILL-PROD-SYNTHETIC'),target);
+});

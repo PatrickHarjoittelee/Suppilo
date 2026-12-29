@@ -1,0 +1,111 @@
+{
+  "cutover_date": "2027-01-01",
+  "previous_close_date": "2026-12-31",
+  "closing_evidence_id": "SYNTHETIC-PREVIEW-CLOSE",
+  "closing_evidence_sha256": "ff76b8d2561f774c6e065ecea36de7502782fe690db0fdd0ac35aa8f48aceb37",
+  "coverage": {
+    "prior_close_complete": true,
+    "tax_classification_complete": true,
+    "all_open_items_complete": true,
+    "bank_statement_complete": true,
+    "profit_loss_closed": true
+  },
+  "tax_opening_balances": {
+    "output_vat_net_credit_cents": 2550,
+    "deductible_input_vat_net_debit_cents": 1000,
+    "deferred_output_vat_net_credit_cents": 0,
+    "deferred_input_vat_net_debit_cents": 0,
+    "bank_clearing_net_debit_cents": 0,
+    "evidence_id": "SYNTHETIC-PREVIEW-TAX",
+    "evidence_sha256": "d59df349b6a3d29cf753a24fddce0293dc5d119163c8ba0fd8da2c09ea6231a1"
+  },
+  "trial_balance": [
+    {
+      "account_code": "TEST-receivables",
+      "debit_cents": 7530,
+      "credit_cents": 0
+    },
+    {
+      "account_code": "TEST-payables",
+      "debit_cents": 0,
+      "credit_cents": 7530
+    },
+    {
+      "account_code": "TEST-BANK",
+      "debit_cents": 20000,
+      "credit_cents": 0
+    },
+    {
+      "account_code": "TEST-output_vat",
+      "debit_cents": 0,
+      "credit_cents": 2550
+    },
+    {
+      "account_code": "TEST-deductible_input_vat",
+      "debit_cents": 1000,
+      "credit_cents": 0
+    },
+    {
+      "account_code": "TEST-EQUITY",
+      "debit_cents": 0,
+      "credit_cents": 18450
+    }
+  ],
+  "open_items": [
+    {
+      "item_key": "SYNTHETIC-PREVIEW-AR",
+      "kind": "AR",
+      "counterparty_key": "SYNTHETIC-COUNTERPARTY-AR",
+      "document_number": "SYNTHETIC-OLD-AR",
+      "document_date": "2026-12-15",
+      "performance_date": "2026-12-15",
+      "source_sha256": "4f8ee36140096166603a4fcba25d027f5a3d2c5aba9f82c81f0721330bdb740a",
+      "source_invoice_id": null,
+      "original_gross_cents": 12550,
+      "original_vat_cents": 2550,
+      "open_gross_cents": 7530,
+      "open_vat_cents": 1530,
+      "prior_tax_period": "2026-12",
+      "prior_tax_treatment": "ALREADY_REPORTED",
+      "tax_evidence_id": "SYNTHETIC-TAX-AR",
+      "tax_evidence_sha256": "7ee79a885dd844cf25d32373e0c03d694241f6088ba593c1ca18a02d74097f40",
+      "currency": "EUR",
+      "domestic": true,
+      "ordinary": true,
+      "tax_code": "FI_STANDARD",
+      "vat_bps": 2550
+    },
+    {
+      "item_key": "SYNTHETIC-PREVIEW-AP",
+      "kind": "AP",
+      "counterparty_key": "SYNTHETIC-COUNTERPARTY-AP",
+      "document_number": "SYNTHETIC-OLD-AP",
+      "document_date": "2026-12-15",
+      "performance_date": "2026-12-15",
+      "source_sha256": "ef0ca5aa230c0e239c2d218617638a19223025a572dc8ff84b26558dc02c8801",
+      "source_invoice_id": null,
+      "original_gross_cents": 12550,
+      "original_vat_cents": 2550,
+      "open_gross_cents": 7530,
+      "open_vat_cents": 1530,
+      "prior_tax_period": "2026-12",
+      "prior_tax_treatment": "ALREADY_DEDUCTED",
+      "tax_evidence_id": "SYNTHETIC-TAX-AP",
+      "tax_evidence_sha256": "abea57605ecd1f75025d931464ad6b8e87af1feee0ca6e08682d6aa25513762b",
+      "currency": "EUR",
+      "domestic": true,
+      "ordinary": true,
+      "tax_code": "FI_STANDARD",
+      "vat_bps": 2550,
+      "fully_deductible": true
+    }
+  ],
+  "bank_balances": [
+    {
+      "external_account_key": "SYNTHETIC-BANK",
+      "statement_balance_cents": 20000,
+      "evidence_id": "SYNTHETIC-PREVIEW-BANK",
+      "evidence_sha256": "fb88048f7dc2c655ac7cf3e104c8b273bcca8c7f7958198b6f64fc8c1671a6dc"
+    }
+  ]
+}

@@ -38,6 +38,7 @@ function billingRpc(request) {
     }
     if(BillingSubscriptions_.routes.includes(request?.method))return config.mode==='PROD'?billingError_('NOT_READY','Tuotannon automaatio ei ole käytössä',request):BillingSubscriptions_.serve(request,env);
     if(typeof BillingCashVatOpening_!=='undefined'&&BillingCashVatOpening_.routes.includes(request?.method))return BillingCashVatOpening_.serve(request,env);
+    if(typeof BillingCashVatImportPreview_!=='undefined'&&BillingCashVatImportPreview_.routes.includes(request?.method))return BillingCashVatImportPreview_.serve(request,env);
     return BillingCore_.serve(request,env);
   }catch(e){return billingError_(e.billingCode||'INTERNAL',e.billingCode?e.message:'Laskutuspalvelun virhe',request);}
 }
