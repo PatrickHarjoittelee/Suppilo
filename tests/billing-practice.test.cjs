@@ -105,3 +105,16 @@ test('reduced-rate invoice partial payment recognizes only paid VAT in the payme
  const j=await a.rpc('accounting.cashVatPurchaseJournal',{purchase_id:id,as_of:'2027-02-01'});assert.equal(j.deductible_input_vat_cents,675);assert.equal(j.deferred_input_vat_cents,675);assert.equal(j.expense_net_debit_cents,10000);
  assert.equal((await a.rpc('accounting.cashVatMonthlyReconciliation',{period_id:'2027-02'})).packet.deductible_input_vat_cents,675);
 });
+
+test('new named expense account survives reload and appears on the actual journal without modifying previous entries',async()=>{
+ const {P,a,map}=fixture();const x=await a.read(),names=P.getExpenseAccounts(x).map(a=>a.name);
+ for(const name of ['Ohjelmistot ja lisenssit','Infrakulut','Matkakulut','Palaverikulut','Markkinointikulut','Vuokrat ja toimitilat'])assert.ok(names.includes(name),name);
+ const r=await a.receive(P.account,10000),p=await a.accept(r.intake.intake_id,P.expenseAccounts[1].code);await postBuy(a,p.purchase.purchase_id,'ACCRUAL');const previous=JSON.stringify((await a.read()).tables.CashVatPurchaseEntries);
+ const account=await a.addExpense('  Vakuutus  kulut  ');assert.equal(account.code,'TEST-KULU-OMA-001');assert.equal(account.name,'Vakuutus kulut');await assert.rejects(a.addExpense('vakuutus kulut'),/jo olemassa/);
+ const second=await a.addExpense('Testin oma kulutili');assert.equal(second.code,'TEST-KULU-OMA-002');
+ const reload=fixture(map).a,s=await reload.read();assert.equal(P.expenseName(account.code,s),'Vakuutus kulut');assert.equal(JSON.stringify(s.tables.CashVatPurchaseEntries),previous);
+ const next=await reload.receive(P.account,10000,'INVOICE',1350),accepted=await reload.accept(next.intake.intake_id,account.code),id=accepted.purchase.purchase_id;
+ await postBuy(reload,id,'ACCRUAL');const j=await reload.rpc('accounting.cashVatPurchaseJournal',{purchase_id:id,as_of:'2027-01-01'});assert.equal(j.entries[0].proposal_json.lines.find(l=>l.role==='expense').account_code,account.code);assert.equal(j.expense_net_debit_cents,10000);
+ await assert.rejects(reload.chooseExpense(id,second.code),/Kirjattua/);
+ const report=await reload.rpc('accounting.cashVatMonthlyReconciliation',{period_id:'2027-01'});assert.equal(report.packet.deductible_input_vat_cents,0);await reload.reset();assert.equal((await reload.read()).practiceExpenseAccounts.length,0);
+});

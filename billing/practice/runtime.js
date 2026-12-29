@@ -17,9 +17,13 @@ const expenseAccounts=[
  {code:'TEST-KULU-MATERIAALI',name:'Tarvikkeet ja materiaalit'},
  {code:'TEST-KULU-PALVELU',name:'Ostopalvelut'},
  {code:'TEST-KULU-OHJELMISTO',name:'Ohjelmistot ja lisenssit'},
- {code:'TEST-KULU-MATKA',name:'Matkakulut'}
+ {code:'TEST-KULU-MATKA',name:'Matkakulut'},
+ {code:'TEST-KULU-INFRA',name:'Infrakulut'},
+ {code:'TEST-KULU-PALAVERI',name:'Palaverikulut'},
+ {code:'TEST-KULU-MARKKINOINTI',name:'Markkinointikulut'}
 ];
-const expenseName=code=>expenseAccounts.find(a=>a.code===code)?.name||code;
+const getExpenseAccounts=state=>[...expenseAccounts,...(state?.practiceExpenseAccounts||[])];
+const expenseName=(code,state)=>getExpenseAccounts(state).find(a=>a.code===code)?.name||code;
 const cashPolicy=x=>x.tables.Settings.find(r=>r.key==='accounting_cash_policy_v1').value_json;
 const selectedExpense=(x,id)=>cashPolicy(x).practice_expense_by_purchase?.[id]||'TEST-OSTOKULU';
 const K=[0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
@@ -48,7 +52,9 @@ function initial(){
 function upgrade(x){
  const policy=cashPolicy(x);
  if(policy.journal_chart_id!=='TEST-PRACTICE')throw Error('Väärä harjoitustilikartta.');
- for(const a of expenseAccounts)if(!policy.journal_chart_accounts.some(c=>c.code===a.code))policy.journal_chart_accounts.push({code:a.code,active:true});
+ x.practiceExpenseAccounts??=[];
+ if(!Array.isArray(x.practiceExpenseAccounts)||x.practiceExpenseAccounts.length>100||x.practiceExpenseAccounts.some(a=>!/^TEST-KULU-OMA-[0-9]{3}$/.test(a.code)||typeof a.name!=='string'||a.name.length<2||a.name.length>80))throw Error('Harjoituksen omat kulutilit eivät kelpaa.');
+ for(const a of getExpenseAccounts(x))if(!policy.journal_chart_accounts.some(c=>c.code===a.code))policy.journal_chart_accounts.push({code:a.code,active:true});
  policy.practice_expense_by_purchase??={};
  x.practiceBank??=[];
  return x;
@@ -110,17 +116,28 @@ function create(storage,uuid,locks){
    const original=r.evidence.find(e=>e.channel==='ORIGINAL');if(!original)throw Error('Alkuperäinen TEST-tosite puuttuu.');
    const z=i.source_json;
    const source={document_kind:z.document_kind,supplier_key:i.supplier_legal_key,document_number:i.document_number,evidence_id:original.evidence_id,evidence_sha256:original.evidence_sha256,invoice_date:z.document_date,performance_date:z.performance_date,gross_cents:z.gross_cents,vat_cents:z.supplier_vat_cents,currency:'EUR',domestic:true,ordinary:true,fully_deductible:true,tax_code:BillingCashVat_.practiceTaxCode(cashPolicy(x),z.tax_lines[0].vat_bps),vat_bps:z.tax_lines[0].vat_bps};
-   if(!expenseAccounts.some(a=>a.code===expense))throw Error('Valitse harjoituksen kulutili.');
+   if(!getExpenseAccounts(x).some(a=>a.code===expense))throw Error('Valitse harjoituksen kulutili.');
    const result=perform('accounting.recordCashVatPurchase',{source,confirm_review:true,review_reason:'Synteettinen saapunut TEST-tosite hyväksytty'},x,false);
    if(!result.duplicate)setExpense(x,result.purchase.purchase_id,expense);
    save(x);return result;
   });
  }
  function setExpense(x,id,code){
-  if(!expenseAccounts.some(a=>a.code===code)||!x.tables.CashVatPurchases.some(p=>p.purchase_id===id))throw Error('Valitse harjoituksen kulutili.');
+  if(!getExpenseAccounts(x).some(a=>a.code===code)||!x.tables.CashVatPurchases.some(p=>p.purchase_id===id))throw Error('Valitse harjoituksen kulutili.');
   if(x.tables.CashVatPurchaseEntries.some(p=>p.purchase_id===id))throw Error('Kirjattua kulutiliä ei voi muuttaa. Harjoittele uudella tositteella.');
   if(code==='TEST-OSTOKULU')delete cashPolicy(x).practice_expense_by_purchase[id];
   else cashPolicy(x).practice_expense_by_purchase[id]=code;
+ }
+ function addExpense(name){
+  return serial(()=>{const x=read();
+   if(typeof name!=='string')throw Error('Anna kulutilin nimi.');
+   name=name.trim().replace(/\s+/g,' ');
+   if(name.length<2||name.length>80||/[\x00-\x1f\x7f]/.test(name))throw Error('Anna 2–80 merkin kulutilin nimi.');
+   if(getExpenseAccounts(x).some(a=>a.name.toLocaleLowerCase('fi-FI')===name.toLocaleLowerCase('fi-FI')))throw Error('Samanniminen TEST-kulutili on jo olemassa.');
+   if(x.practiceExpenseAccounts.length>=100)throw Error('Harjoitukseen mahtuu 100 omaa kulutiliä.');
+   const code='TEST-KULU-OMA-'+String(x.practiceExpenseAccounts.length+1).padStart(3,'0');
+   const a={code,name};x.practiceExpenseAccounts.push(a);cashPolicy(x).journal_chart_accounts.push({code,active:true});save(x);return clone(a);
+  });
  }
  function chooseExpense(id,code){return serial(()=>{const x=read();setExpense(x,id,code);save(x);});}
  // Bank entries are simulated independently of documents; only matching creates
@@ -143,7 +160,7 @@ function create(storage,uuid,locks){
    save(x);return {match:m.bank_match,event:p.event,duplicate:m.duplicate&&p.duplicate};
   });
  }
- return {rpc,receive,accept,chooseExpense,simulateBank,matchBank,read:()=>serial(()=>clone(read())),setDate:d=>serial(()=>{if(!validDate(d))throw Error('Valitse päivä vuodelta 2027.');const x=read();if(d<x.date)throw Error('Harjoituspäivää ei siirretä taaksepäin; nollaa jakso tarvittaessa.');x.date=d;save(x);}),reset:()=>serial(()=>{storage.removeItem(KEY);})};
+ return {rpc,receive,accept,chooseExpense,addExpense,simulateBank,matchBank,read:()=>serial(()=>clone(read())),setDate:d=>serial(()=>{if(!validDate(d))throw Error('Valitse päivä vuodelta 2027.');const x=read();if(d<x.date)throw Error('Harjoituspäivää ei siirretä taaksepäin; nollaa jakso tarvittaessa.');x.date=d;save(x);}),reset:()=>serial(()=>{storage.removeItem(KEY);})};
 }
-return {create,key:KEY,account:ACCOUNT,bank:BANK,buyer:clone(buyer),seller:clone(seller),companies:clone(companies),supplierName,expenseAccounts:clone(expenseAccounts),expenseName,selectedExpense,hash};
+return {create,key:KEY,account:ACCOUNT,bank:BANK,buyer:clone(buyer),seller:clone(seller),companies:clone(companies),supplierName,expenseAccounts:clone(expenseAccounts),getExpenseAccounts,expenseName,selectedExpense,hash};
 })();

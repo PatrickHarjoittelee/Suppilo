@@ -95,7 +95,7 @@ const BillingCashVatPurchases_=(()=>{
    let expense=chart.accounts.expense;
    if(policy.journal_chart_id==='TEST-PRACTICE'&&policy.practice_expense_by_purchase?.[purchase.purchase_id]){
      expense=policy.practice_expense_by_purchase[purchase.purchase_id];
-     need(/^TEST-KULU-[A-Z]+$/.test(expense)&&policy.journal_chart_accounts.some(a=>a.code===expense&&a.active!==false)&&
+     need(/^TEST-KULU-(?:[A-Z]+|OMA-[0-9]{3})$/.test(expense)&&policy.journal_chart_accounts.some(a=>a.code===expense&&a.active!==false)&&
        ![...Object.values(chart.accounts),...Object.values(chart.bankMap),...Object.values(policy.journal_accounts||{})].includes(expense),'Virheellinen harjoituksen kulutili');
    }
    const line=(role,d,c,account_code=role==='expense'?expense:chart.accounts[role])=>{int(d);int(c);need(typeof account_code==='string'&&((d===0)!==(c===0)),'Virheellinen TEST-ostovienti');return {role,account_code,debit_cents:d,credit_cents:c};};
