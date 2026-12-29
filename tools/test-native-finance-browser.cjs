@@ -62,7 +62,7 @@ const server=http.createServer((req,res)=>{
          case 'invoices.createDraft':rows=p.rows.map(x=>({...x,net_cents:10000,vat_cents:2550,gross_cents:12550,row_id:'R1'}));invoice={invoice_id:'I-SYNTHETIC',account_id:a.spara_id,state:'DRAFT',kind:'INVOICE',buyer_snapshot_json:buyer,invoice_number:null,version:1};data=detail();break;
          case 'invoices.updateDraft':invoice={...invoice,...p.patch,version:2};data=detail();break;
          case 'invoices.preview':data={snapshot:detail(),validation:[]};break;
-         case 'invoices.issue':invoice={...invoice,state:'ISSUED',invoice_number:'TEST-BROWSER-1',version:3};data=detail();break;
+         case 'invoices.issue':invoice={...invoice,state:'ISSUED',invoice_number:'TEST-900123',version:3};data=detail();break;
          case 'accounting.journalConfig':data=cfg;break;
          case 'accounting.cashVatPurchaseList':data={test_only:true,purchases:[],next_cursor:null};break;
          case 'accounting.purchaseIntakeList':data={test_only:true,official_vat_return:false,items:[],next_cursor:null};break;
@@ -105,7 +105,7 @@ const server=http.createServer((req,res)=>{
    assert.equal(await page.evaluate(async()=> (await billingClient.call('account.summary',{account_id:'REAL'})).error.code),'NOT_READY');
    await page.getByRole('button',{name:'Katkaise TEST-yhteys'}).click();
    assert.equal(await page.locator('[data-native-finance] #name').count(),0);
-   assert.equal((await page.locator('[data-native-finance] .offline').innerText()).includes('TEST-BROWSER-1'),false);
+   assert.equal((await page.locator('[data-native-finance] .offline').innerText()).includes('TEST-900123'),false);
    console.log(viewport.width+' px native CRM route, synthetic sales flow + read-only purchases/accounting + disconnect passed',methods.join(', '));
    assert.deepEqual(errors,[]);
    await page.close();

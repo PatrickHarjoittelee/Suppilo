@@ -12,7 +12,7 @@ const root=path.join(__dirname,'..');
 const src=p=>fs.readFileSync(path.join(root,p),'utf8');
 const config={environment:'TEST',origin:'https://synthetic.example.invalid',googleClientId:'synthetic.apps.googleusercontent.com'};
 const buyer={name:'Synteettinen Asiakas Oy',tax_id:'TEST-ONLY',address:'Testikatu 1',postal_code:'00000',city:'Testikaupunki',country:'FI'};
-const account={spara_id:'ID99990001',yritys_nimi:'Synteettinen Asiakas Oy',y_tunnus:'TEST-ONLY'};
+const account={spara_id:'ID99990001',yritys_nimi:'Synteettinen Asiakas Oy',y_tunnus:'TEST-ONLY',osoite:'Testikatu 1',postinumero:'00000',kaupunki:'Testikaupunki'};
 function platform(){const map=new Map();return {map,localStorage:{getItem:k=>map.get(k)||null,setItem:(k,v)=>map.set(k,v),removeItem:k=>map.delete(k)},navigator:{locks:{request:(_key,fn)=>fn()}},crypto:webcrypto,TextEncoder};}
 const rid='00000000-0000-4000-8000-000000000001';
 const rows=[{description:'TEST-Palvelu',unit:'kpl',quantity_milli:1000,unit_net_cents:10000}];
@@ -40,6 +40,8 @@ test('client refuses production account data, no PDF, payments or accounting wri
  assert.equal(gateway.permitted(envelope('invoices.createDraft',{...create,rows:[{description:'Customer work',unit:'kpl'}]})),false);
  assert.equal(gateway.permitted(envelope('invoices.updateDraft',{rows,patch:{buyer_snapshot_json:{...buyer,tax_id:'1234567-8'}}})),false);
  assert.equal(gateway.permitted(envelope('invoices.updateDraft',{rows,patch:{buyer_snapshot_json:buyer}})),true);
+ assert.equal(gateway.permitted(envelope('invoices.updateDraft',{rows,patch:{buyer_snapshot_json:buyer,order_ref:'Real order'}})),false);
+ assert.equal(gateway.permitted(envelope('invoices.updateDraft',{rows,patch:{buyer_snapshot_json:buyer,order_ref:'TEST-Tilaus'}})),true);
  assert.equal(gateway.permitted(envelope('accounts.search',{query:'Real company'})),false);
  for(const method of ['payments.import','payments.allocate','pdf.archive','dispatches.send','accounting.approveCashVatEvent','accounting.recordCashVatPurchase','accounting.previewCashVatOpeningImport','accounting.previewCashVatBankStatement','exports.create','subscriptions.generateDue'])assert.equal(gateway.permitted(envelope(method)),false,method);
  assert.equal(gateway.permitted(envelope('operations.cancelUnseen',{method:'payments.import'})),false);
@@ -70,7 +72,7 @@ test('gateway uses authenticated exact envelope, isolated client and fails close
  assert.equal((await c.client.call('accounts.get',{account_id:'ID99990001'})).error.code,'NOT_READY');
 });
 test('unknown outcome stores only namespaced request fingerprint and can recover without duplicate write',async()=>{
- const p=platform(),calls=[],ledger=new Map(),invoice={account_id:'ID99990001',invoice_number:null,buyer_snapshot_json:buyer};
+ const p=platform(),calls=[],ledger=new Map(),invoice={account_id:'ID99990001',state:'DRAFT',invoice_number:null,buyer_snapshot_json:buyer};
  function connect(){
    return gateway.createConnector({config,platform:p,baseClient,getIdToken:()=> 'synthetic-id-token',fetchImpl:async(url,opt)=>{
      const req=JSON.parse(opt.body);calls.push(req);

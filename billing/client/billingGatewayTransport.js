@@ -17,7 +17,7 @@
     'operations.cancelUnseen'
   ]);
   const salesWrites=new Set(['invoices.createDraft','invoices.updateDraft','invoices.issue','invoices.creditDraft','invoices.abandonDraft']);
-  const syntheticText=s=>typeof s==='string'&&/^(TEST[- ]|SYNTHETIC[- ]|Synteettinen\b)/i.test(s.trim());
+  const syntheticText=s=>typeof s==='string'&&/^(TEST-[A-Za-z0-9À-ÖØ-öø-ÿ]|Synteettinen(?:[ -]|$))/i.test(s.trim());
   function validatedConfig(raw){
     if(raw?.environment!=='TEST'||typeof raw.origin!=='string'||typeof raw.googleClientId!=='string')return null;
     try{
@@ -31,17 +31,18 @@
     return b&&b.name==='Synteettinen Asiakas Oy'&&b.tax_id==='TEST-ONLY'&&b.country==='FI'&&
       b.address==='Testikatu 1'&&b.postal_code==='00000'&&b.city==='Testikaupunki';
   }
-  function isTestAccount(a){return a?.spara_id===TEST_ACCOUNT&&a?.y_tunnus==='TEST-ONLY'&&a?.yritys_nimi==='Synteettinen Asiakas Oy';}
+  function isTestAccount(a){return a?.spara_id===TEST_ACCOUNT&&a?.y_tunnus==='TEST-ONLY'&&a?.yritys_nimi==='Synteettinen Asiakas Oy'&&(!a.juridinen_yhtio||a.juridinen_yhtio===a.yritys_nimi)&&a.osoite==='Testikatu 1'&&a.postinumero==='00000'&&a.kaupunki==='Testikaupunki';}
   function localFailure(req,code,message){return {ok:false,api_version:1,request_id:req.request_id,error:{code,message,retryable:false}};}
   function permitted(req){
     if(!methods.has(req.method)||req.api_version!==1||typeof req.params!=='object'||!req.params)return false;
     const p=req.params;
+    for(const k of ['account_id','source_account_id','deal_account_id'])if(p[k]!=null&&p[k]!==TEST_ACCOUNT)return false;
     if(req.method==='accounts.search')return p.query==='Synteettinen';
     if(['accounts.get','account.summary','invoices.createDraft'].includes(req.method)&&p.account_id!==TEST_ACCOUNT)return false;
     if(req.method==='operations.cancelUnseen'&&!salesWrites.has(p.method))return false;
     if(['invoices.createDraft','invoices.updateDraft'].includes(req.method)){
       if(!Array.isArray(p.rows)||!p.rows.length||!p.rows.every(r=>syntheticText(r.description)&&['kpl','h','kk','pv'].includes(r.unit)))return false;
-      if(req.method==='invoices.updateDraft'&&(!isTestBuyer(p.patch?.buyer_snapshot_json)||(p.patch.order_ref&&!syntheticText(p.patch.order_ref))))return false;
+      if(req.method==='invoices.updateDraft'&&(!isTestBuyer(p.patch?.buyer_snapshot_json)||(p.patch.order_ref&&!/^TEST-/.test(p.patch.order_ref))))return false;
     }
     if(['invoices.creditDraft','invoices.abandonDraft'].includes(req.method)&&!syntheticText(p.reason))return false;
     return true;
@@ -51,8 +52,8 @@
       (r.ok===true&&Object.prototype.hasOwnProperty.call(r,'data')||r.ok===false&&typeof r.error?.code==='string');
   }
   function testInvoice(i){
-    return i?.account_id===TEST_ACCOUNT&&(!i.invoice_number||i.invoice_number.startsWith('TEST-'))&&
-      (!i.buyer_snapshot_json||isTestBuyer(i.buyer_snapshot_json));
+    return i?.account_id===TEST_ACCOUNT&&isTestBuyer(i.buyer_snapshot_json)&&
+      (['DRAFT','ABANDONED'].includes(i.state)?i.invoice_number==null:['ISSUED','ISSUING'].includes(i.state)&&/^TEST-\d+$/.test(i.invoice_number||''));
   }
   function testResponse(req,r){
     if(!r.ok)return r;

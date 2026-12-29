@@ -20,7 +20,7 @@ permissions:
   contents: read
 jobs:
   native-browser:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,9 +31,12 @@ jobs:
       - name: Install pinned browser test dependency
         run: |
           npm install --prefix "$RUNNER_TEMP/finance-playwright" --no-save --no-audit playwright@1.58.2
-          "$RUNNER_TEMP/finance-playwright/node_modules/.bin/playwright" install --with-deps chromium
+          if ! command -v google-chrome >/dev/null 2>&1; then
+            "$RUNNER_TEMP/finance-playwright/node_modules/.bin/playwright" install --with-deps chromium
+          fi
       - name: Exercise actual CRM path with synthetic local gateway at mobile and desktop widths
         run: |
           export NODE_PATH="$RUNNER_TEMP/finance-playwright/node_modules"
-          export CHROMIUM="$(node -p "require('playwright').chromium.executablePath()")"
+          export CHROMIUM="$(command -v google-chrome || node -p "require('playwright').chromium.executablePath()")"
+          "$CHROMIUM" --version
           node tools/test-native-finance-browser.cjs
