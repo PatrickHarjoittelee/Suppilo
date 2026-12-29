@@ -146,10 +146,10 @@ const BillingCashVatPurchases_=(()=>{
        if(m==='accounting.recordCashVatPurchase'){
          keys(p,['source','confirm_review','review_reason']);const reason=review(),source=purchaseSource(p.source,day,policy),source_hash=e.hash(canonical(source));
          const dup=t.CashVatPurchases.find(x=>x.supplier_key===source.supplier_key&&x.document_number===source.document_number);
-         if(dup){validateSource(e,dup,policy,day);if(dup.source_hash!==source_hash)fail('Sama ostolasku, eri sisältö','CONFLICT');return commit(dup.purchase_id,{purchase:dup,duplicate:true},'DUPLICATE_PURCHASE');}
+         if(dup){validateSource(e,dup,policy,day);if(dup.source_hash!==source_hash)fail('Sama ostolasku, eri sisältö','CONFLICT');if(typeof BillingPurchaseIntake_!=='undefined')BillingPurchaseIntake_.linkPurchase(t,e,source,dup,day);return commit(dup.purchase_id,{purchase:dup,duplicate:true},'DUPLICATE_PURCHASE');}
          need(!t.CashVatPurchases.some(x=>x.evidence_id===source.evidence_id||x.evidence_sha256===source.evidence_sha256)&&!t.CashVatPurchaseEvents.some(x=>x.event_type==='CREDIT'&&(x.evidence_id===source.evidence_id||x.evidence_sha256===source.evidence_sha256)),'Sama ostotosite on jo tallennettu');
          const purchase={purchase_id:e.uuid(),supplier_key:source.supplier_key,document_number:source.document_number,evidence_id:source.evidence_id,evidence_sha256:source.evidence_sha256,invoice_date:source.invoice_date,performance_date:source.performance_date,gross_cents:source.gross_cents,vat_cents:source.vat_cents,source_hash,source_json:source,status:'APPROVED_TEST',approved_by:actor,approved_at:now,review_reason:reason};
-         t.CashVatPurchases.push(purchase);return commit(purchase.purchase_id,{purchase,duplicate:false},'RECORD_PURCHASE');
+         t.CashVatPurchases.push(purchase);if(typeof BillingPurchaseIntake_!=='undefined')BillingPurchaseIntake_.linkPurchase(t,e,source,purchase,day);return commit(purchase.purchase_id,{purchase,duplicate:false},'RECORD_PURCHASE');
        }
        const purchase=lookup(t,str(p.purchase_id));validateSource(e,purchase,policy,day);
        if(m==='accounting.recordCashVatPurchasePayment'||m==='accounting.recordCashVatPurchaseCredit'){
@@ -162,6 +162,7 @@ const BillingCashVatPurchases_=(()=>{
            need(!t.CashVatPurchases.some(x=>x.evidence_id===s.evidence_id||x.evidence_sha256===s.evidence_sha256||x.supplier_key===purchase.supplier_key&&x.document_number===s.document_number)&&
              !t.CashVatPurchaseEvents.some(x=>x.event_type==='CREDIT'&&(x.evidence_id===s.evidence_id||x.evidence_sha256===s.evidence_sha256||lookup(t,x.purchase_id).supplier_key===purchase.supplier_key&&x.source_json.document_number===s.document_number)),'Sama hyvitystositteeseen liittyvä lähde on jo tallennettu');
          }else{
+           if(typeof BillingPurchaseIntake_!=='undefined')BillingPurchaseIntake_.guardPayment(t,purchase,s);
            need(!t.Payments.some(x=>naturalBank(x,s))&&!(t.CashVatExceptionEvidence||[]).some(x=>naturalBank(x,s)),'Pankkitapahtuma on jo käytetty toiseen kirjaukseen');
          }
          if(s.reverses_payment_id){const orig=evs.find(x=>x.event_id===s.reverses_payment_id);need(orig?.event_type==='PAYMENT'&&orig.gross_cents===-s.amount_cents&&orig.external_account_key===s.external_account_key&&!evs.some(x=>x.reverses_event_id===orig.event_id),'Peruutuksen on vastattava alkuperäistä ostomaksua täsmälleen');}
