@@ -1,18 +1,18 @@
 <!doctype html>
 <html lang="fi"><head><base target="_top"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
-*{box-sizing:border-box}body{font:15px system-ui,sans-serif;background:#f4f7f6;color:#17342e;margin:0}main{max-width:1000px;margin:auto;padding:20px}h1{font-size:26px;margin:12px 0}h2{font-size:19px;margin:0 0 14px}section{background:white;border:1px solid #d5e0dc;border-radius:12px;padding:20px;margin:16px 0}label{display:block;font-weight:600;margin:8px 0}input,select{width:100%;padding:10px;border:1px solid #aebfba;border-radius:6px;color:#17342e;background:white;font:inherit}button{background:#17634d;color:white;border:0;border-radius:7px;padding:11px 15px;margin:4px 4px 4px 0;cursor:pointer;font:inherit}button:disabled{opacity:.5;cursor:default}.secondary{background:#e8efeb;color:#17342e}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px}.line{display:grid;grid-template-columns:3fr 1fr 1fr 1fr auto;gap:8px;align-items:end;margin:8px 0}.amount{font-size:22px;font-weight:700}#message{white-space:pre-wrap;min-height:28px;overflow-wrap:anywhere}#list{display:grid;gap:6px}#list button{text-align:left}.notice{font-size:14px;color:#526961}a{color:#17634d} [hidden]{display:none!important}@media(max-width:600px){.line{grid-template-columns:1fr 1fr}.line label:first-child{grid-column:span 2}}
+*{box-sizing:border-box}body{font:15px system-ui,sans-serif;background:#f4f7f6;color:#17342e;margin:0}main{max-width:1000px;margin:auto;padding:20px}h1{font-size:26px;margin:12px 0}h2{font-size:19px;margin:0 0 14px}section{background:white;border:1px solid #d5e0dc;border-radius:12px;padding:20px;margin:16px 0}label{display:block;font-weight:600;margin:8px 0}input,select{width:100%;padding:10px;border:1px solid #aebfba;border-radius:6px;color:#17342e;background:white;font:inherit}button{background:#17634d;color:white;border:0;border-radius:7px;padding:11px 15px;margin:4px 4px 4px 0;cursor:pointer;font:inherit}button:disabled{opacity:.5;cursor:default}.secondary{background:#e8efeb;color:#17342e}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px}.line{display:grid;grid-template-columns:3fr 1fr 1fr 1fr auto;gap:8px;align-items:end;margin:8px 0}.amount{font-size:22px;font-weight:700}#message{white-space:pre-wrap;min-height:28px;overflow-wrap:anywhere}#list{display:grid;gap:6px}#list button{text-align:left}.notice{font-size:14px;color:#526961}.tablewrap{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:8px;border-bottom:1px solid #d5e0dc;vertical-align:top}th{background:#e8efeb}td.num,th.num{text-align:right;white-space:nowrap}h3{margin:18px 0 8px}a{color:#17634d} [hidden]{display:none!important}@media(max-width:600px){.line{grid-template-columns:1fr 1fr}.line label:first-child{grid-column:span 2}}
 </style></head>
 <body><main><h1>Myyntilaskut</h1><p class="notice">Luo, tarkista ja vahvista lasku. PDF tallentuu yksityiseen Drive-arkistoon. Lähetä lasku itse vastaanottajalle.</p>
 <div id="message" role="status" aria-live="polite"></div><button id="recover" class="secondary">Tarkista kesken jäänyt toiminto</button>
 <section><h2>Asiakas</h2><label>Hae CRM-tiliä nimellä tai tunnuksella<input id="search" autocomplete="off"></label><button id="find">Hae</button><label>Valitse asiakas<select id="accounts"><option value="">Ei valittuna</option></select></label><div id="buyer" class="grid"><label>Nimi<input id="name"></label><label>Y-tunnus<input id="tax_id"></label><label>Osoite<input id="address"></label><label>Postinumero<input id="postal_code"></label><label>Kaupunki<input id="city"></label></div></section>
-<section><h2>Laskurivit</h2><p class="notice">Kotimaan laskutus, ALV 25,5 %. Hinnat verottomina.</p><div id="rows"></div><button id="add" class="secondary">Lisää rivi</button><div class="grid"><label>Palvelun alkupäivä<input id="service_from" type="date"></label><label>Palvelun loppupäivä (valinnainen)<input id="service_through" type="date"></label><label>Eräpäivä<input id="due_date" type="date"></label><label>Tilausviite (valinnainen)<input id="order_ref"></label></div><button id="create">Luo luonnos</button><button id="save" hidden>Tallenna luonnos</button><button id="preview" hidden>Esikatsele</button><button id="issue" hidden>Vahvista lasku</button><button id="archive" hidden>Arkistoi PDF</button><button id="credit" class="secondary" hidden>Luo hyvityslasku</button><button id="abandon" class="secondary" hidden>Hylkää luonnos</button><button id="reset" class="secondary">Uusi lasku</button><div id="summary"></div><p><a id="pdf" hidden target="_blank" rel="noopener">Avaa arkistoitu PDF Drivessä</a></p></section>
-<section id="creditForm" hidden><h2>Hyvityslaskun tiedot</h2><p id="creditOriginal"></p><p class="notice">Valitse hyvitettävä veroton summa riveittäin. Aiemmat vahvistetut tai vahvistettavana olevat hyvitykset pienentävät käytettävää määrää. Tarkistus tehdään uudelleen palvelimella.</p><div id="creditRows"></div><label>Hyvityksen syy<input id="creditReason" maxlength="500"></label><button id="createCredit">Luo hyvitysluonnos</button><button id="cancelCredit" class="secondary">Peruuta</button></section><section><h2>Tallennetut laskut</h2><button id="refresh" class="secondary">Päivitä lista</button><button id="more" class="secondary" hidden>Lisää laskuja</button><div id="list"></div></section></main>
+<section><h2>Laskurivit</h2><p class="notice">Kotimaan laskutus, ALV 25,5 %. Hinnat verottomina.</p><div id="rows"></div><button id="add" class="secondary">Lisää rivi</button><div class="grid"><label>Palvelun alkupäivä<input id="service_from" type="date"></label><label>Palvelun loppupäivä (valinnainen)<input id="service_through" type="date"></label><label>Eräpäivä<input id="due_date" type="date"></label><label>Tilausviite (valinnainen)<input id="order_ref"></label></div><button id="create">Luo luonnos</button><button id="save" hidden>Tallenna luonnos</button><button id="preview" hidden>Esikatsele</button><button id="issue" hidden>Vahvista lasku</button><button id="archive" hidden>Arkistoi PDF</button><button id="credit" class="secondary" hidden>Luo hyvityslasku</button><button id="accounting" class="secondary" hidden>Tiliöi lasku</button><button id="abandon" class="secondary" hidden>Hylkää luonnos</button><button id="reset" class="secondary">Uusi lasku</button><div id="summary"></div><p><a id="pdf" hidden target="_blank" rel="noopener">Avaa arkistoitu PDF Drivessä</a></p></section>
+<section id="creditForm" hidden><h2>Hyvityslaskun tiedot</h2><p id="creditOriginal"></p><p class="notice">Valitse hyvitettävä veroton summa riveittäin. Aiemmat vahvistetut tai vahvistettavana olevat hyvitykset pienentävät käytettävää määrää. Tarkistus tehdään uudelleen palvelimella.</p><div id="creditRows"></div><label>Hyvityksen syy<input id="creditReason" maxlength="500"></label><button id="createCredit">Luo hyvitysluonnos</button><button id="cancelCredit" class="secondary">Peruuta</button></section><section><h2>Tallennetut laskut</h2><button id="refresh" class="secondary">Päivitä lista</button><button id="more" class="secondary" hidden>Lisää laskuja</button><div id="list"></div></section><section id="accountingForm" hidden><h2>Kirjanpito · Myynnin kirjaukset</h2><p id="accountingSource"></p><p id="accountingStatus" role="status" class="notice"></p><div id="accountingFields" hidden><div class="grid"><label>Kirjauspäivä<input id="accountingDate" type="date"></label><label>Kirjanpitokausi<select id="accountingPeriod"></select></label><label>ALV-päivä<input id="vatDate" type="date"></label><label>ALV-kuukausi<select id="vatPeriod"></select></label></div><button id="salesProposal">Esikatsele tiliöinti</button><div id="salesProposalResult" aria-live="polite"></div><div id="approvalFields" hidden><label>Tarkastuksen perustelu<input id="reviewReason" maxlength="500" placeholder="Kirjauspäivä, kausi ja tilit tarkistettu"></label><button id="approveSales">Hyväksy ja kirjaa myynti</button></div></div></section><section id="journalSection"><h2>Päiväkirja ja pääkirja · Myynnin kirjaukset</h2><p class="notice">Vain hyväksytyt myynnin kirjaukset. Ei yrityksen koko pääkirja, liikevaihto eikä virallinen ALV-ilmoitus. Myynnin ALV ja veroton myynti esitetään erikseen.</p><button id="openJournal" class="secondary">Avaa päiväkirja ja pääkirja</button><div id="journalFields" hidden><div class="grid"><label>Kirjanpitokausi<select id="journalPeriod"></select></label><label>ALV-kuukausi<select id="journalVatPeriod"></select></label></div><button id="refreshJournal">Päivitä kirjaukset</button><div id="journalSummary" aria-live="polite"></div><h3>Päiväkirja</h3><div id="journalRows" class="tablewrap"></div><button id="moreJournal" class="secondary" hidden>Lisää kirjauksia</button><h3>Pääkirja tileittäin</h3><label>Valitse tili<select id="ledgerAccount"></select></label><div id="ledgerRows" class="tablewrap"></div></div></section></main>
 <?!= includeBillingClient_(); ?>
 <script>
 'use strict';
 const $=id=>document.getElementById(id),keys=['name','tax_id','address','postal_code','city'];
-let current=null,previewVersion=null,busy=false,cursor=null,unsaved=false,creditPlan=null,creditSource=null;
+let current=null,previewVersion=null,busy=false,cursor=null,unsaved=false,creditPlan=null,creditSource=null,accountingConfig=null,accountingOpen=false,salesProposal=null,journalRows=[],journalCursor=null,journalQuery=null;
 const money=x=>(x/100).toLocaleString('fi-FI',{style:'currency',currency:'EUR'});
 function tell(msg){$('message').textContent=msg;}
 async function call(method,params){const r=await billingClient.call(method,params);if(!r.ok)throw Error(r.error.message+' ('+r.error.code+')');return r.data;}
@@ -21,10 +21,12 @@ function ui(){
   const credit=current?.invoice?.kind==='CREDIT';
   $('create').hidden=!!current;$('save').hidden=state!=='DRAFT'||credit;$('preview').hidden=state!=='DRAFT';
   $('credit').hidden=state!=='ISSUED'||credit;$('abandon').hidden=state!=='DRAFT';
-  $('creditForm').hidden=!creditPlan;
+  $('creditForm').hidden=!creditPlan;$('accounting').hidden=state!=='ISSUED';$('accountingForm').hidden=!accountingOpen;$('approvalFields').hidden=!salesProposal;
   $('issue').hidden=state!=='ISSUING'&&(state!=='DRAFT'||previewVersion!==current?.version);$('issue').textContent=state==='ISSUING'?'Jatka keskeytynyttä vahvistusta':credit?'Vahvista hyvityslasku':'Vahvista lasku';
   $('archive').hidden=state!=='ISSUED';$('accounts').disabled=!!current||busy;
   [...document.querySelectorAll('button')].forEach(b=>b.disabled=busy);
+  $('approvalFields').hidden=!salesProposal||accountingConfig?.enabled!==true;$('approveSales').disabled=busy||!salesProposal||accountingConfig?.enabled!==true;
+  [...document.querySelectorAll('#accountingFields input,#accountingFields select,#journalFields select')].forEach(el=>el.disabled=busy);
   const readonly=!!current&&(state!=='DRAFT'||credit);
   [...document.querySelectorAll('#buyer input,#rows input,#rows button,#service_from,#service_through,#due_date,#order_ref,#add')].forEach(el=>el.disabled=readonly||busy);
 }
@@ -51,7 +53,7 @@ function buyer(p){for(const k of keys)$(k).value=p?.[k]||'';}
 function fill(d){
   const same=current?.invoice?.invoice_id===d.invoice.invoice_id;
   if(!same)creditSource=null;
-  current=d;creditPlan=null;previewVersion=null;unsaved=false;buyer(d.invoice.buyer_snapshot_json);$('accounts').replaceChildren(new Option(d.invoice.buyer_snapshot_json?.name||d.invoice.account_id,d.invoice.account_id));$('accounts').value=d.invoice.account_id;
+  current=d;creditPlan=null;previewVersion=null;unsaved=false;clearAccounting();buyer(d.invoice.buyer_snapshot_json);$('accounts').replaceChildren(new Option(d.invoice.buyer_snapshot_json?.name||d.invoice.account_id,d.invoice.account_id));$('accounts').value=d.invoice.account_id;
   $('rows').replaceChildren();d.rows.forEach(row);for(const k of ['service_from','service_through','due_date','order_ref'])$(k).value=d.invoice[k]||'';
   showSummary(d);$('pdf').hidden=true;$('pdf').removeAttribute('href');
   const ar=d.dispatches?.find(x=>x.archive_id);if(ar)showPdf(ar.archive_id);ui();
@@ -65,12 +67,12 @@ async function refresh(append=false){
   data.items.forEach(i=>{const b=document.createElement('button');b.className='secondary';b.textContent=[i.kind==='CREDIT'?'Hyvityslasku':null,i.invoice_number||'Luonnos',i.account_name,i.state,money(i.gross_cents)].filter(Boolean).join(' · ');b.addEventListener('click',job(async()=>{if(unsaved&&!confirm('Hylätäänkö tallentamattomat muutokset?'))return;await openInvoice(i.invoice_id);}));$('list').append(b);});
   cursor=data.next_cursor;$('more').hidden=!cursor;
 }
-function reset(){creditPlan=null;creditSource=null;current=null;previewVersion=null;unsaved=false;$('accounts').replaceChildren(new Option('Ei valittuna',''));buyer(null);$('rows').replaceChildren();row();for(const k of ['service_from','service_through','due_date','order_ref'])$(k).value='';$('summary').replaceChildren();$('pdf').hidden=true;$('pdf').removeAttribute('href');ui();}
+function reset(){creditPlan=null;creditSource=null;current=null;clearAccounting();previewVersion=null;unsaved=false;$('accounts').replaceChildren(new Option('Ei valittuna',''));buyer(null);$('rows').replaceChildren();row();for(const k of ['service_from','service_through','due_date','order_ref'])$(k).value='';$('summary').replaceChildren();$('pdf').hidden=true;$('pdf').removeAttribute('href');ui();}
 try{billingClient.setTransport(billingClient.createGoogleScriptTransport(google.script.run));}
 catch(e){tell('Suojattu Google-yhteys puuttuu.');throw e;}
 $('find').onclick=job(async()=>{if(current)throw Error('Valitse ensin Uusi lasku.');const d=await call('accounts.search',{query:$('search').value.trim()});$('accounts').replaceChildren(new Option('Valitse asiakas',''),...d.items.map(a=>new Option(a.name+' · '+a.tax_id,a.account_id)));tell(d.items.length?'Valitse asiakas.':'Ei osumia.');});
 $('accounts').onchange=job(async()=>{if(!$('accounts').value){buyer(null);return;}const a=await call('accounts.get',{account_id:$('accounts').value});buyer({name:a.juridinen_yhtio||a.yritys_nimi,tax_id:a.y_tunnus,address:a.osoite,postal_code:a.postinumero,city:a.kaupunki});});
-$('add').onclick=()=>{row();dirty();};document.addEventListener('input',e=>{if(e.target.id!=='search'&&!$('creditForm').contains(e.target))dirty();});
+$('add').onclick=()=>{row();dirty();};document.addEventListener('input',e=>{if(e.target.id!=='search'&&!$('creditForm').contains(e.target)&&!$('accountingForm').contains(e.target)&&!$('journalSection').contains(e.target))dirty();});
 $('create').onclick=job(async()=>{const account=$('accounts').value;if(!account)throw Error('Valitse CRM-asiakas.');const saved=patch(),draft=await call('invoices.createDraft',{account_id:account,currency:'EUR',rows:rows()});fill(draft);buyer(saved.buyer_snapshot_json);for(const k of ['service_from','service_through','due_date','order_ref'])if(saved[k])$(k).value=saved[k];unsaved=true;tell('Luonnos luotu. Täydennä tiedot ja tallenna luonnos.');await refresh();});
 $('save').onclick=job(async()=>{fill(await call('invoices.updateDraft',{invoice_id:current.invoice.invoice_id,expected_version:current.version,patch:patch(),rows:rows()}));tell('Luonnos tallennettu.');});
 $('preview').onclick=job(async()=>{if(unsaved)throw Error('Tallenna muutokset ensin.');const p=await call('invoices.preview',{invoice_id:current.invoice.invoice_id,expected_version:current.version});fill(p.snapshot);if(p.validation?.length){tell(p.validation.map(x=>x.message).join('\n'));return;}previewVersion=current.version;tell('Tarkista tallennettu ostaja, laskurivit, päivämäärät ja summa ennen vahvistamista.');});
@@ -143,6 +145,117 @@ $('abandon').onclick=job(async()=>{
   if(!confirm('Hylätäänkö luonnos pysyvästi? Tätä ei voi perua.'))return;
   fill(await call('invoices.abandonDraft',{invoice_id:current.invoice.invoice_id,expected_version:current.version,reason:reason.trim()}));tell('Luonnos hylätty. Historia säilyy.');await refresh();
 });
+function clearAccounting(){
+  accountingOpen=false;salesProposal=null;$('salesProposalResult').replaceChildren();$('reviewReason').value='';$('accountingFields').hidden=true;$('accountingStatus').textContent='';
+}
+function invalidateProposal(){salesProposal=null;$('salesProposalResult').replaceChildren();$('reviewReason').value='';ui();}
+const roleName=role=>({receivables:'Myyntisaamiset',sales_income:'Veroton myynti',output_vat:'Myynnin ALV'}[role]||role||'');
+const reviewName=reason=>({CHECK_RECOGNITION_AND_VAT_PERIOD:'Tarkista suoritusajankohta, kirjauspäivä ja ALV-kausi.',CHECK_ORIGINAL_POSTING_ACCOUNTS_AND_PERIOD:'Tarkista alkuperäisen laskun tilit ja kaudet.',CHECK_VAT_PERIOD:'Tarkista ALV-ajankohta ja -kuukausi.'}[reason]||reason);
+function selectPeriods(el,periods,date,openOnly=false){
+  el.replaceChildren(new Option('Valitse kausi',''));
+  for(const p of periods||[]){const o=new Option(p.period_id+' · '+p.starts_on+' – '+p.ends_before+' (asti, ei sis.)'+(p.status==='LOCKED'?' · Lukittu':''),p.period_id);o.disabled=openOnly&&p.status!=='OPEN';el.append(o);}
+  const match=(periods||[]).find(p=>date>=p.starts_on&&date<p.ends_before&&(!openOnly||p.status==='OPEN'));
+  if(match)el.value=match.period_id;
+}
+function table(container,headers,rows,numeric=[]){
+  container.replaceChildren();if(!rows.length){container.textContent='Ei kirjauksia valitulla rajauksella.';return;}
+  const t=document.createElement('table'),h=document.createElement('thead'),hr=document.createElement('tr'),body=document.createElement('tbody');
+  for(const [i,title] of headers.entries()){const th=document.createElement('th');th.textContent=title;if(numeric.includes(i))th.className='num';hr.append(th);}h.append(hr);t.append(h,body);
+  for(const cells of rows){const tr=document.createElement('tr');for(const [i,value] of cells.entries()){const td=document.createElement('td');if(numeric.includes(i))td.className='num';if(typeof value==='object'&&value!==null)td.append(value);else td.textContent=value??'';tr.append(td);}body.append(tr);}container.append(t);
+}
+function invoiceButton(id,number){
+  const b=document.createElement('button');b.type='button';b.className='secondary';b.textContent=number||'Avaa lasku';b.addEventListener('click',job(async()=>{if(unsaved&&!confirm('Hylätäänkö tallentamattomat muutokset?'))return;await openInvoice(id);$('summary').scrollIntoView?.({behavior:'smooth'});}));
+  return b;
+}
+function proposalTable(p){
+  const out=$('salesProposalResult');out.replaceChildren();const desc=document.createElement('p');desc.textContent='Lasku '+p.source.invoice_number+(p.source.original_invoice?' · Oikaisu laskuun '+p.source.original_invoice.invoice_number:'')+' · Kirjauspäivä '+p.accounting_date+' · ALV-päivä '+p.vat_date+' ('+p.vat_period_id+')';
+  const lines=document.createElement('div');lines.className='tablewrap';
+  table(lines,['Tili','Selite','Debet','Kredit'],p.lines.map(l=>[l.account_code,roleName(l.role),money(l.debit_cents),money(l.credit_cents)]),[2,3]);
+  const total=document.createElement('p');total.textContent='Debet yhteensä '+money(p.total_debit_cents)+' | Kredit yhteensä '+money(p.total_credit_cents)+' · Täsmää.';
+  const reasons=document.createElement('p');reasons.className='notice';reasons.textContent=(p.review_reasons||[]).map(reviewName).join(' ');
+  out.append(desc,lines,total,reasons);
+}
+$('accounting').onclick=job(async()=>{
+  if(current?.invoice.state!=='ISSUED')throw Error('Valitse vahvistettu lasku.');
+  clearAccounting();accountingOpen=true;$('accountingSource').textContent='Lasku '+current.invoice.invoice_number;
+  accountingConfig=await call('accounting.journalConfig',{});
+  const hasPeriods=accountingConfig.periods?.length&&accountingConfig.vat_periods?.length;
+  $('accountingFields').hidden=!hasPeriods;
+  $('accountingStatus').textContent=accountingConfig.enabled?'Tarkista kirjauspäivä ja ALV-kuukausi ennen kirjausta.':hasPeriods?'Kirjauksen hyväksyminen ei ole vielä käytössä. Voit tarkistaa ehdotuksen.':'Kirjanpidon vahvistettu tilikartta tai kaudet puuttuvat.';
+  if(!hasPeriods)return;
+  $('accountingDate').value=current.invoice.issue_date||'';$('vatDate').value=current.invoice.issue_date||'';
+  selectPeriods($('accountingPeriod'),accountingConfig.periods,$('accountingDate').value,true);selectPeriods($('vatPeriod'),accountingConfig.vat_periods,$('vatDate').value,true);
+  $('accountingForm').scrollIntoView?.({behavior:'smooth'});
+});
+for(const [dateId,periodId,configKey] of [['accountingDate','accountingPeriod','periods'],['vatDate','vatPeriod','vat_periods']]){
+  $(dateId).addEventListener('input',()=>{selectPeriods($(periodId),accountingConfig?.[configKey],$(dateId).value,true);invalidateProposal();});
+  $(periodId).addEventListener('change',invalidateProposal);
+}
+function selectedProposal(){
+  const p={invoice_id:current?.invoice.invoice_id,accounting_date:$('accountingDate').value,period_id:$('accountingPeriod').value,vat_date:$('vatDate').value,vat_period_id:$('vatPeriod').value};
+  if(!p.invoice_id||!p.accounting_date||!p.period_id||!p.vat_date||!p.vat_period_id)throw Error('Valitse kirjaus- ja ALV-päivä sekä avoimet kaudet.');
+  return p;
+}
+$('salesProposal').onclick=job(async()=>{
+  invalidateProposal();const q=selectedProposal(),p=await call('accounting.salesProposal',q);
+  if(p.source?.invoice_id!==q.invoice_id||p.accounting_date!==q.accounting_date||p.period_id!==q.period_id||p.vat_date!==q.vat_date||p.vat_period_id!==q.vat_period_id||!p.fingerprint||p.total_debit_cents!==p.total_credit_cents||!p.lines?.length)throw Error('Tiliöintiehdotuksen lähde, päivät tai tasapaino ei täsmää.');
+  const debit=p.lines.reduce((a,l)=>a+l.debit_cents,0),credit=p.lines.reduce((a,l)=>a+l.credit_cents,0);
+  if(!Number.isSafeInteger(debit)||!Number.isSafeInteger(credit)||debit!==credit||debit!==p.total_debit_cents)throw Error('Tiliöintiehdotuksen debet ja kredit eivät täsmää.');
+  salesProposal=p;proposalTable(p);tell('Tarkista ehdotus ja kaudet. Kirjaus ei ole vielä tehty.');
+});
+$('approveSales').onclick=job(async()=>{
+  if(!salesProposal||accountingConfig?.enabled!==true)throw Error('Kirjaamisen hyväksyntä ei ole käytössä; esikatsele ensin.');
+  const reason=$('reviewReason').value.trim();if(!reason)throw Error('Anna tarkastuksen perustelu.');
+  const q=selectedProposal(),p=salesProposal;
+  if(p.source.invoice_id!==q.invoice_id||p.accounting_date!==q.accounting_date||p.period_id!==q.period_id||p.vat_date!==q.vat_date||p.vat_period_id!==q.vat_period_id)throw Error('Tiliöintiehdotus on vanhentunut. Esikatsele uudelleen.');
+  if(!confirm('Hyväksytäänkö myynnin kirjaus päiväkirjaan? Lasku '+p.source.invoice_number+', debet ja kredit '+money(p.total_debit_cents)+'.'))return;
+  const r=await call('accounting.approveSalesProposal',{...q,fingerprint:p.fingerprint,confirm_post:true,review_reason:reason});
+  invalidateProposal();tell(r.duplicate?'Laskun kirjaus oli jo päiväkirjassa; uutta kirjausta ei tehty.':'Myynnin kirjaus hyväksytty päiväkirjaan.');
+  $('accountingStatus').textContent=r.journal?.status==='POSTED_TEST'?'Testikirjaus hyväksytty.':'Kirjaus hyväksytty.';
+  if(!$('journalFields').hidden&&journalQuery)await loadJournal();
+});
+function renderJournal(){
+  const entries=[...journalRows].sort((a,b)=>a.accounting_date.localeCompare(b.accounting_date)||String(a.journal_id).localeCompare(String(b.journal_id)));
+  const journal=entries.flatMap(e=>(e.proposal_json?.lines||[]).map(l=>[e.accounting_date,invoiceButton(e.source_invoice_id,(e.proposal_json?.source?.kind==='CREDIT'?'Hyvitys ':'')+(e.proposal_json?.source?.invoice_number||'')),e.proposal_json?.vat_period_id||e.vat_period_id||'–',l.account_code,roleName(l.role),money(l.debit_cents),money(l.credit_cents)]));
+  table($('journalRows'),['Päivä','Lasku','ALV-kuukausi','Tili','Selite','Debet','Kredit'],journal,[5,6]);
+  const previous=$('ledgerAccount').value,accounts=[...new Set(entries.flatMap(e=>(e.proposal_json?.lines||[]).map(l=>l.account_code)))].sort();
+  $('ledgerAccount').replaceChildren(new Option('Valitse tili',''),...accounts.map(code=>new Option(code,code)));
+  if(accounts.includes(previous))$('ledgerAccount').value=previous;else if(accounts.length)$('ledgerAccount').value=accounts[0];
+  renderLedger();
+}
+function renderLedger(){
+  const code=$('ledgerAccount').value,entries=[...journalRows].sort((a,b)=>a.accounting_date.localeCompare(b.accounting_date)||String(a.journal_id).localeCompare(String(b.journal_id)));
+  let debit=0,credit=0;const rows=[];
+  for(const e of entries)for(const l of e.proposal_json?.lines||[])if(l.account_code===code){debit+=l.debit_cents;credit+=l.credit_cents;rows.push([e.accounting_date,invoiceButton(e.source_invoice_id,(e.proposal_json?.source?.kind==='CREDIT'?'Hyvitys ':'')+(e.proposal_json?.source?.invoice_number||'')),roleName(l.role),money(l.debit_cents),money(l.credit_cents),money(debit-credit)]);}
+  table($('ledgerRows'),['Päivä','Lasku','Selite','Debet','Kredit','Netto D−K, ladatut rivit'],rows,[3,4,5]);
+}
+$('ledgerAccount').addEventListener('change',renderLedger);
+function journalSelection(){return {fiscal_year_id:accountingConfig?.fiscal_year_id,period_id:$('journalPeriod').value,vat_period_id:$('journalVatPeriod').value};}
+async function loadJournal(append=false){
+  const q=journalSelection();if(!q.fiscal_year_id||!q.period_id||!q.vat_period_id)throw Error('Valitse kirjanpitokausi ja ALV-kuukausi.');
+  if(!append){journalRows=[];journalCursor=null;journalQuery=q;$('journalSummary').replaceChildren();renderJournal();$('moreJournal').hidden=true;}
+  else if(JSON.stringify(q)!==JSON.stringify(journalQuery))throw Error('Kausi on muuttunut. Päivitä kirjaukset.');
+  const result=await call('accounting.journalList',{fiscal_year_id:q.fiscal_year_id,period_id:q.period_id,...(append&&journalCursor?{cursor:journalCursor}:{}),limit:30});
+  const seen=new Set(journalRows.map(e=>e.journal_id));for(const e of result.items||[])if(!seen.has(e.journal_id)){journalRows.push(e);seen.add(e.journal_id);}
+  journalCursor=result.next_cursor;$('moreJournal').hidden=!journalCursor;renderJournal();
+  const summary=await call('accounting.salesJournalSummary',q);
+  const a=document.createElement('p'),b=document.createElement('p'),c=document.createElement('p');
+  a.textContent='Veroton myynti ('+q.period_id+'): '+money(summary.net_sales_cents);b.textContent='Myynnin ALV ('+q.vat_period_id+'): '+money(summary.output_vat_cents);
+  c.textContent='Myyntisaamisten nettorumma D−K: '+money(summary.receivables_net_debit_cents)+' · '+journalRows.length+' päiväkirjan kirjausta ladattu'+(journalCursor?' (lisää saatavilla).':'.');
+  $('journalSummary').replaceChildren(a,b,c);
+}
+$('openJournal').onclick=job(async()=>{
+  accountingConfig=await call('accounting.journalConfig',{});
+  if(!accountingConfig.periods?.length||!accountingConfig.vat_periods?.length)throw Error('Kirjanpidon vahvistettu tilikartta tai kaudet puuttuvat.');
+  const day=current?.invoice.issue_date||new Date().toLocaleDateString('sv-SE',{timeZone:'Europe/Helsinki'});
+  selectPeriods($('journalPeriod'),accountingConfig.periods,day);selectPeriods($('journalVatPeriod'),accountingConfig.vat_periods,day);
+  $('journalFields').hidden=false;
+  if(!$('journalPeriod').value)$('journalPeriod').value=accountingConfig.periods[0].period_id;
+  if(!$('journalVatPeriod').value)$('journalVatPeriod').value=accountingConfig.vat_periods[0].period_id;
+  await loadJournal();
+});
+$('refreshJournal').onclick=job(()=>loadJournal());$('moreJournal').onclick=job(()=>loadJournal(true));
+for(const id of ['journalPeriod','journalVatPeriod'])$(id).addEventListener('change',()=>{journalRows=[];journalCursor=null;journalQuery=null;$('journalSummary').textContent='Päivitä kirjaukset valitulle kaudelle.';$('moreJournal').hidden=true;renderJournal();});
 $('archive').onclick=job(async()=>{const d=await call('pdf.archive',{invoice_id:current.invoice.invoice_id});showPdf(d.archive_id);tell('PDF arkistoitu. Voit avata ja lähettää sen itse.');});
 $('recover').onclick=job(async()=>{const r=await billingClient.reviewPending();tell('Palautustila: '+r.state+'. Päivitä lista ja tarkista viimeisin lasku ennen jatkamista.');await refresh();});
 $('reset').onclick=()=>{if(!current||confirm('Suljetaanko nykyinen lasku? Tallennetut laskut säilyvät.'))reset();};$('refresh').onclick=job(()=>refresh());$('more').onclick=job(()=>refresh(true));reset();$('refresh').click();
