@@ -1,7 +1,7 @@
 // Apps Script V8 + Advanced Sheets service. Isolated TEST and owner-only PROD projects.
 // Optional additive journal table: existing v1 worksheets remain valid and no
 // journal write is possible until an isolated TEST migration has created it.
-const BILLING_JOURNAL_DEF_={primary_key:'journal_id',columns:['journal_id','source_key','source_invoice_id','source_hash','original_invoice_id','accounting_date','period_id','fiscal_year_id','proposal_fingerprint','proposal_json','status','approved_by','approved_at','review_reason','total_debit_cents','total_credit_cents'],unique:[['source_key'],['source_invoice_id']],foreign_keys:{source_invoice_id:'Invoices.invoice_id',original_invoice_id:'Invoices.invoice_id'},enums:{status:['POSTED_TEST']}};
+const BILLING_JOURNAL_DEF_={primary_key:'journal_id',columns:['journal_id','source_key','source_invoice_id','source_hash','original_invoice_id','accounting_date','period_id','fiscal_year_id','proposal_fingerprint','proposal_json','status','approved_by','approved_at','review_reason','total_debit_cents','total_credit_cents'],unique:[['source_key'],['source_invoice_id']],foreign_keys:{source_invoice_id:'Invoices.invoice_id',original_invoice_id:'Invoices.invoice_id'},enums:{status:['POSTED_TEST','POSTED']}};
 function billingTableDefs_(tables){return {...BILLING_SCHEMA_.tables,...(tables.JournalEntries!==undefined?{JournalEntries:BILLING_JOURNAL_DEF_}:{})};}
 function billingRpc(request) {
   try {
@@ -145,14 +145,17 @@ function billingValidateTables_(tables){
       !Array.isArray(lines)||!lines.length||!lines.every(l=>Number.isSafeInteger(l.debit_cents)&&Number.isSafeInteger(l.credit_cents)&&l.debit_cents>=0&&l.credit_cents>=0&&(l.debit_cents===0)!==(l.credit_cents===0)))fail();
     const debit=lines.reduce((a,l)=>a+l.debit_cents,0),credit=lines.reduce((a,l)=>a+l.credit_cents,0);
     if(!Number.isSafeInteger(debit)||debit<=0||debit!==credit||debit!==entry.total_debit_cents||credit!==entry.total_credit_cents)fail();
+    if(entry.status==='POSTED'&&(!/^\d{4}-\d{2}-\d{2}$/.test(proposal.vat_date||'')||proposal.vat_period_id!==proposal.vat_date.slice(0,7)||proposal.vat_date<'2027-01-01'||entry.accounting_date<'2027-01-01'))fail();
   }
 }
-// Explicit, editor-only migration of an existing synthetic TEST workbook.
-// No automatic migration and no production entry point.
-function setupBillingJournalTest(){
-  const cfg=billingConfig_(),actor=Session.getActiveUser().getEmail().toLowerCase(),props=PropertiesService.getScriptProperties();
-  if(cfg.mode!=='TEST'||actor!==cfg.owner||props.getProperty('BILLING_TEST_JOURNAL_SETUP_ENABLED')!=='true')billingFail_('FORBIDDEN','Vain omistajan luvitettu TEST-siirtymä');
-  try{return billingLock_(()=>{
+// Explicit owner-only additive migration, never automatic and never a reset.
+function setupBillingJournal_(mode,flag){
+  const props=PropertiesService.getScriptProperties(),actor=(Session.getActiveUser().getEmail()||'').toLowerCase();
+  const owner=(props.getProperty(mode==='PROD'?'BILLING_PROD_OWNER':'BILLING_TEST_OWNER')||'').toLowerCase();
+  if(!actor||!owner||actor!==owner||props.getProperty('BILLING_ENVIRONMENT')!==mode||props.getProperty(flag)!=='true')billingFail_('FORBIDDEN','Vain omistajan luvitettu siirtymä');
+  try{
+    const cfg=billingConfig_();if(cfg.mode!==mode||cfg.owner!==actor)billingFail_('FORBIDDEN','Vain omistajan luvitettu siirtymä');
+    return billingLock_(()=>{
     const meta=Sheets.Spreadsheets.get(cfg.billing,{fields:'sheets(properties(sheetId,title,gridProperties))'}).sheets.map(s=>s.properties);
     const tables=billingReadTables_(cfg.billing,meta);if(tables.JournalEntries!==undefined)return;
     const sheetId=Math.max(0,...meta.map(s=>s.sheetId))+1,columns=BILLING_JOURNAL_DEF_.columns;
@@ -161,9 +164,11 @@ function setupBillingJournalTest(){
       {updateCells:{start:{sheetId,rowIndex:0,columnIndex:0},rows:[{values:columns.map(k=>billingCell_('',k))}],fields:'userEnteredValue'}}
     ]},cfg.billing);
     const fresh=Sheets.Spreadsheets.get(cfg.billing,{fields:'sheets(properties(sheetId,title,gridProperties))'}).sheets.map(s=>s.properties);
-    if(!Array.isArray(billingReadTables_(cfg.billing,fresh).JournalEntries))billingFail_('UNKNOWN_OUTCOME','TEST-siirtymää ei voitu varmistaa');
-  });}finally{props.setProperty('BILLING_TEST_JOURNAL_SETUP_ENABLED','false');}
+    if(!Array.isArray(billingReadTables_(cfg.billing,fresh).JournalEntries))billingFail_('UNKNOWN_OUTCOME','Siirtymää ei voitu varmistaa');
+  });}finally{props.setProperty(flag,'false');}
 }
+function setupBillingJournalTest(){return setupBillingJournal_('TEST','BILLING_TEST_JOURNAL_SETUP_ENABLED');}
+function setupBillingJournalProduction(){return setupBillingJournal_('PROD','BILLING_PROD_JOURNAL_SETUP_ENABLED');}
 function billingCrmRead_(id){
   const ranges=["'Tilit'!A:AB","'CRM-tila'!A:M","'Yhteyshenkilöt'!A:H"];
   const v=Sheets.Spreadsheets.Values.batchGet(id,{ranges,valueRenderOption:'FORMATTED_VALUE'}).valueRanges.map(x=>(x.values||[]).slice(1));
