@@ -165,9 +165,9 @@ const BillingGatewayPolicy_ = (() => {
       case 'operations.get':
         return keysOnly(d,['request_id','state','result'])&&d.request_id===req.params.request_id&&
           (d.state==='COMMITTED'?(fixtureInvoiceResult(d.result)||fixtureProductResult(d.result)):
-            ['RESERVED','FAILED_SAFE'].includes(d.state)&&d.result==null);
+            ['RESERVED','FAILED_SAFE','NEEDS_REVIEW'].includes(d.state)&&d.result==null);
       case 'operations.cancelUnseen':
-        return keysOnly(d,['request_id','state'])&&d.request_id===req.params.request_id&&['COMMITTED','RESERVED','FAILED_SAFE'].includes(d.state);
+        return keysOnly(d,['request_id','state'])&&d.request_id===req.params.request_id&&['COMMITTED','RESERVED','FAILED_SAFE','NEEDS_REVIEW'].includes(d.state);
       default:return true;
     }
   }

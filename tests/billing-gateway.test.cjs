@@ -337,6 +337,11 @@ test('HTTP + actual shared policy and Apps Script wrapper + actual core: lost is
     if(r.method==='invoices.issue'&&!lost){lost=true;throw Error('simulated transport loss after engine commit');}
     return result;
   }});
+  const found=(await s.post(req('accounts.search',{query:'Synteettinen'}))).body;
+  assert.equal(found.ok,true,JSON.stringify(found));
+  assert.deepEqual(found.data.items,[{account_id:synthetic.spara_id,name:synthetic.yritys_nimi,tax_id:synthetic.y_tunnus}]);
+  const detail=(await s.post(req('accounts.get',{account_id:synthetic.spara_id}))).body;
+  assert.equal(detail.ok,true,JSON.stringify(detail));assert.deepEqual(detail.data,synthetic);
   const line={description:'Synteettinen TEST-laskurivi',unit:'kpl',quantity_milli:1000,unit_net_cents:10000,discount_bps:0,vat_bps:2550,tax_code:'FI_STANDARD'};
   const draft=(await s.post(req('invoices.createDraft',{account_id:synthetic.spara_id,currency:'EUR',rows:[line]}))).body;
   assert.equal(draft.ok,true,JSON.stringify(draft));

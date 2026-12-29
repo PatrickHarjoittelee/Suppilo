@@ -23,10 +23,10 @@ function createSyntheticGatewayCore(){
     allowed_tax_rates:{FI_STANDARD:2550},seller:{name:'Synteettinen Myyjä Oy',tax_id:'TEST-ONLY',address:'Testikatu 2',postal_code:'00000',city:'Testikaupunki',country:'FI'}};
   tables.Settings=Object.entries(settings).map(([key,value_json])=>({key,value_json,version:1}));
   tables.BillingAccess=['viewer','editor','approver','accountant'].map(role=>({identity:actor,role,scope_json:{all_accounts:true},status:'ACTIVE'}));
-  const synthetic={spara_id:'ID99990001',yritys_nimi:BUYER.name,y_tunnus:BUYER.tax_id,osoite:BUYER.address,postinumero:BUYER.postal_code,kaupunki:BUYER.city};
+  const synthetic={spara_id:'ID99990001',yritys_nimi:BUYER.name,juridinen_yhtio:BUYER.name,y_tunnus:BUYER.tax_id,osoite:BUYER.address,postinumero:BUYER.postal_code,kaupunki:BUYER.city};
   const e={mode:'TEST',actor,owner:actor,uuid:crypto.randomUUID,hash:s=>crypto.createHash('sha256').update(s).digest('hex'),
     now:()=> '2027-01-01T10:00:00Z',today:()=> '2027-01-01',lock:f=>f(),load:()=>clone(tables),commit:next=>{tables=clone(next);},
-    crm:{getCrmAccount:id=>id===synthetic.spara_id?synthetic:null,getCrmContact:()=>null,getCrmDeal:()=>null,searchAccounts:()=>[synthetic]}};
+    crm:{getCrmAccount:id=>id===synthetic.spara_id?synthetic:null,getCrmContact:()=>null,getCrmDeal:()=>null,searchAccounts:q=>[synthetic.spara_id,synthetic.yritys_nimi,synthetic.y_tunnus].some(value=>value.toLowerCase().includes(q.toLowerCase()))?[{account_id:synthetic.spara_id,name:synthetic.juridinen_yhtio||synthetic.yritys_nimi,tax_id:synthetic.y_tunnus}]:[]}};
   const w=scriptWrapper(r=>api.core.serve(r,e));
   return {wrapper:w,synthetic,get tables(){return tables;}};
 }
