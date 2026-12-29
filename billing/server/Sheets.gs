@@ -1,4 +1,8 @@
 // Apps Script V8 + Advanced Sheets service. Isolated TEST and owner-only PROD projects.
+// Optional additive journal table: existing v1 worksheets remain valid and no
+// journal write is possible until an isolated TEST migration has created it.
+const BILLING_JOURNAL_DEF_={primary_key:'journal_id',columns:['journal_id','source_key','source_invoice_id','source_hash','original_invoice_id','accounting_date','period_id','fiscal_year_id','proposal_fingerprint','proposal_json','status','approved_by','approved_at','review_reason','total_debit_cents','total_credit_cents'],unique:[['source_key'],['source_invoice_id']],foreign_keys:{source_invoice_id:'Invoices.invoice_id',original_invoice_id:'Invoices.invoice_id'},enums:{status:['POSTED_TEST']}};
+function billingTableDefs_(tables){return {...BILLING_SCHEMA_.tables,...(tables.JournalEntries!==undefined?{JournalEntries:BILLING_JOURNAL_DEF_}:{})};}
 function billingRpc(request) {
   try {
     const actor=Session.getActiveUser().getEmail();
@@ -60,7 +64,7 @@ function billingEnvironment_(cfg,actor){
   function commit(tables){
     billingValidateTables_(tables);
     const requests=[];
-    for(const [name,def] of Object.entries(BILLING_SCHEMA_.tables)){
+    for(const [name,def] of Object.entries(billingTableDefs_(loaded))){
       const before=loaded[name],after=tables[name];
       if(BillingCore_.canonical(before)===BillingCore_.canonical(after))continue;
       const sheet=meta.find(x=>x.title===name);
@@ -75,7 +79,7 @@ function billingEnvironment_(cfg,actor){
     try{
       const meta2=Sheets.Spreadsheets.get(cfg.billing,{fields:'sheets(properties(sheetId,title,gridProperties))'}).sheets.map(s=>s.properties);
       loaded=billingReadTables_(cfg.billing,meta2);meta=meta2;
-      for(const [name,def] of Object.entries(BILLING_SCHEMA_.tables)){
+      for(const [name,def] of Object.entries(billingTableDefs_(loaded))){
         const normalized=tables[name].map(r=>Object.fromEntries(def.columns.map(k=>[k,r[k]??null])));
         if(BillingCore_.canonical(loaded[name])!==BillingCore_.canonical(normalized))billingFail_('UNKNOWN_OUTCOME','Tallennusta ei voitu varmistaa');
       }
@@ -94,12 +98,12 @@ function billingCell_(k,value){
   billingFail_('CONFIG_MISMATCH','Virheellinen tallennusmuoto');
 }
 function billingReadTables_(id,meta){
-  const names=Object.keys(BILLING_SCHEMA_.tables);
+  const defs={...BILLING_SCHEMA_.tables,...(meta.some(s=>s.title==='JournalEntries')?{JournalEntries:BILLING_JOURNAL_DEF_}:{})},names=Object.keys(defs);
   if(names.some(n=>!meta.some(s=>s.title===n)))billingFail_('CONFIG_MISMATCH','Laskutuksen testitaulut puuttuvat');
   const values=Sheets.Spreadsheets.Values.batchGet(id,{ranges:names.map(n=>"'"+n+"'"),valueRenderOption:'UNFORMATTED_VALUE'}).valueRanges;
   const tables={};
   names.forEach((name,i)=>{
-    const def=BILLING_SCHEMA_.tables[name],v=values[i].values||[];
+    const def=defs[name],v=values[i].values||[];
     if(!v.length||JSON.stringify(v[0])!==JSON.stringify(def.columns))billingFail_('CONFIG_MISMATCH','Taulun otsikot eivät vastaa v1-skeemaa: '+name);
     tables[name]=v.slice(1).filter(r=>r.some(x=>x!==''&&x!=null)).map(r=>{
       if(r.length>def.columns.length)billingFail_('CONFIG_MISMATCH','Ylimääräisiä sarakkeita: '+name);
@@ -114,7 +118,7 @@ function billingReadTables_(id,meta){
 }
 function billingValidateTables_(tables){
   const fail=()=>billingFail_('CONFIG_MISMATCH','Taulujen avain, tyyppi tai viite ei täsmää');
-  for(const [name,def] of Object.entries(BILLING_SCHEMA_.tables)){
+  for(const [name,def] of Object.entries(billingTableDefs_(tables))){
     const rs=tables[name];if(!Array.isArray(rs))fail();
     for(const r of rs){
       if(typeof r[def.primary_key]!=='string'||!r[def.primary_key]||Object.keys(r).some(k=>!def.columns.includes(k)))fail();
@@ -130,6 +134,35 @@ function billingValidateTables_(tables){
       const seen=new Set();for(const r of rs){if(keys.some(k=>r[k]==null))continue;const key=JSON.stringify(keys.map(k=>r[k]));if(seen.has(key))fail();seen.add(key);}
     }
   }
+  for(const entry of tables.JournalEntries||[]){
+    const proposal=entry.proposal_json,inv=tables.Invoices.find(i=>i.invoice_id===entry.source_invoice_id);
+    const lines=proposal?.lines;
+    if(!inv||inv.state!=='ISSUED'||entry.source_hash!==inv.immutable_hash||entry.source_key!=='sales_invoice:'+inv.invoice_id||
+      !proposal||proposal.source?.invoice_id!==inv.invoice_id||proposal.source?.immutable_hash!==entry.source_hash||
+      proposal.source?.original_invoice?.invoice_id!==(entry.original_invoice_id??undefined)||
+      proposal.source_key!==entry.source_key||proposal.fingerprint!==entry.proposal_fingerprint||
+      proposal.accounting_date!==entry.accounting_date||proposal.period_id!==entry.period_id||proposal.fiscal_year_id!==entry.fiscal_year_id||
+      !Array.isArray(lines)||!lines.length||!lines.every(l=>Number.isSafeInteger(l.debit_cents)&&Number.isSafeInteger(l.credit_cents)&&l.debit_cents>=0&&l.credit_cents>=0&&(l.debit_cents===0)!==(l.credit_cents===0)))fail();
+    const debit=lines.reduce((a,l)=>a+l.debit_cents,0),credit=lines.reduce((a,l)=>a+l.credit_cents,0);
+    if(!Number.isSafeInteger(debit)||debit<=0||debit!==credit||debit!==entry.total_debit_cents||credit!==entry.total_credit_cents)fail();
+  }
+}
+// Explicit, editor-only migration of an existing synthetic TEST workbook.
+// No automatic migration and no production entry point.
+function setupBillingJournalTest(){
+  const cfg=billingConfig_(),actor=Session.getActiveUser().getEmail().toLowerCase(),props=PropertiesService.getScriptProperties();
+  if(cfg.mode!=='TEST'||actor!==cfg.owner||props.getProperty('BILLING_TEST_JOURNAL_SETUP_ENABLED')!=='true')billingFail_('FORBIDDEN','Vain omistajan luvitettu TEST-siirtymä');
+  try{return billingLock_(()=>{
+    const meta=Sheets.Spreadsheets.get(cfg.billing,{fields:'sheets(properties(sheetId,title,gridProperties))'}).sheets.map(s=>s.properties);
+    const tables=billingReadTables_(cfg.billing,meta);if(tables.JournalEntries!==undefined)return;
+    const sheetId=Math.max(0,...meta.map(s=>s.sheetId))+1,columns=BILLING_JOURNAL_DEF_.columns;
+    Sheets.Spreadsheets.batchUpdate({requests:[
+      {addSheet:{properties:{sheetId,title:'JournalEntries',gridProperties:{rowCount:1000,columnCount:columns.length,frozenRowCount:1}}}},
+      {updateCells:{start:{sheetId,rowIndex:0,columnIndex:0},rows:[{values:columns.map(k=>billingCell_('',k))}],fields:'userEnteredValue'}}
+    ]},cfg.billing);
+    const fresh=Sheets.Spreadsheets.get(cfg.billing,{fields:'sheets(properties(sheetId,title,gridProperties))'}).sheets.map(s=>s.properties);
+    if(!Array.isArray(billingReadTables_(cfg.billing,fresh).JournalEntries))billingFail_('UNKNOWN_OUTCOME','TEST-siirtymää ei voitu varmistaa');
+  });}finally{props.setProperty('BILLING_TEST_JOURNAL_SETUP_ENABLED','false');}
 }
 function billingCrmRead_(id){
   const ranges=["'Tilit'!A:AB","'CRM-tila'!A:M","'Yhteyshenkilöt'!A:H"];

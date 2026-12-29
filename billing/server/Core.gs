@@ -35,7 +35,7 @@ const BillingCore_ = (() => {
     'accounts.get':['viewer','editor','approver'],'accounts.search':['viewer','editor','approver'],'products.list':['viewer','editor'],'products.save':['editor'],
     'account.summary':['viewer','editor','approver','accountant'],'reskontra.summary':['viewer','editor','approver','accountant'],
     'payments.import':['accountant'],'payments.allocate':['accountant'],'exports.create':['accountant'],'exports.get':['accountant'],
-    'accounting.salesProposal':['accountant'],
+    'accounting.salesProposal':['accountant'],'accounting.approveSalesProposal':['accountant'],
     'invoices.list':['viewer','editor','approver','accountant'],'invoices.get':['viewer','editor','approver','accountant'],
     'invoices.preview':['viewer','editor','approver'],'invoices.createDraft':['editor'],'invoices.updateDraft':['editor'],
     'invoices.issue':['approver'],'invoices.creditDraft':['approver'],'invoices.abandonDraft':['editor','approver'],
@@ -71,7 +71,7 @@ const BillingCore_ = (() => {
       if(method==='accounts.get'||method==='invoices.createDraft'||method==='account.summary')return string(params.account_id);
       if(method==='invoices.list')return params.account_id==null?null:string(params.account_id);
       if(method==='invoices.creditDraft')return must('Invoices',params.original_invoice_id).account_id;
-      if(method.startsWith('invoices.')||method==='accounting.salesProposal')return must('Invoices',params.invoice_id).account_id;
+      if(method.startsWith('invoices.')||method.startsWith('accounting.'))return must('Invoices',params.invoice_id).account_id;
       return null;
     };
     const opAccess=op=>{if(op.actor_id!==actor)err('FORBIDDEN','Ei operaation oikeutta');const dispatch=get('Dispatches',op.entity_id);const inv=get('Invoices',dispatch?.invoice_id||op.entity_id);const contract=get('Contracts',op.entity_id);permit(op.method,/^(payments|exports)\./.test(op.method)?null:(inv?.account_id??contract?.account_id??null));};
@@ -346,10 +346,10 @@ const BillingCore_ = (() => {
     // Canonical source fingerprint deliberately excludes mutable metadata (e.g. payment allocations).
     const canonicalRow=(table,row,exclude=[])=>Object.fromEntries(BILLING_SCHEMA_.tables[table].columns.filter(k=>!exclude.includes(k)).map(k=>[k,row[k]??null]));
     const invoiceDigest=inv=>e.hash(canonical({invoice:canonicalRow('Invoices',inv,['immutable_hash','state','dispute_state','version','updated_at']),rows:rowsFor(inv).map(r=>canonicalRow('InvoiceRows',r)),credit:get('CreditNotes',inv.invoice_id)?canonicalRow('CreditNotes',get('CreditNotes',inv.invoice_id)):null}));
-    if(m==='accounting.salesProposal'){
+    function salesProposal(){
       // Derived preview only. Never write ledger, operations, counters or audit rows here.
       // Fiscal periods and account mapping are trusted configuration, not browser inputs.
-      require(Object.keys(p).every(k=>['invoice_id','accounting_date','period_id'].includes(k)),'Tuntematon tiliöintikenttä');
+      require(Object.keys(p).every(k=>['invoice_id','accounting_date','period_id',...(m==='accounting.approveSalesProposal'?['fingerprint','confirm_post','review_reason']:[])].includes(k)),'Tuntematon tiliöintikenttä');
       if(i.state!=='ISSUED')err('CONFLICT','Vain vahvistetusta laskusta voi tehdä tiliöintiehdotuksen');
       const cfg=settings('accounting_sales_v1');
       if(cfg?.enabled!==true||cfg.mapping_verified!==true)err('NOT_READY','Kirjanpitäjän vahvistama tilikartta puuttuu');
@@ -394,6 +394,32 @@ const BillingCore_ = (() => {
         fiscal_year_id:fiscal,chart_id:chart,period_id:periodId,accounting_date:accountingDate,invoice_date:issue,
         service_from:serviceFrom,service_through:serviceThrough,currency:'EUR',lines,total_debit_cents:debit,total_credit_cents:credit};
       return {...proposal,fingerprint:e.hash(canonical(proposal))};
+    }
+    if(m==='accounting.salesProposal')return salesProposal();
+    if(m==='accounting.approveSalesProposal'){
+      if(prod||settings('accounting_journal_test_enabled')!==true||!Array.isArray(t.JournalEntries))err('NOT_READY','Kirjanpitoviennit ovat vain eristetyssä testiympäristössä');
+      require(p.confirm_post===true,'Kirjanpitäjän vahvistus puuttuu');
+      const reason=string(p.review_reason,500),proposal=salesProposal();
+      if(proposal.fingerprint!==p.fingerprint)err('CONFLICT','Tiliöintiehdotus on muuttunut');
+      const existing=t.JournalEntries.find(x=>x.source_key===proposal.source_key);
+      if(existing){
+        if(existing.proposal_fingerprint!==proposal.fingerprint)err('CONFLICT','Lasku on jo kirjattu; käytä oikaisutositetta');
+        return commit(i.invoice_id,{journal:copy(existing),duplicate:true});
+      }
+      if(proposal.source.original_invoice){
+        const original=t.JournalEntries.find(x=>x.source_invoice_id===proposal.source.original_invoice.invoice_id);
+        require(original&&original.source_hash===proposal.source.original_invoice.immutable_hash,'Kirjaa alkuperäinen lasku ensin');
+        const prior=Object.fromEntries(original.proposal_json.lines.map(l=>[l.role,l.account_code]));
+        const current=Object.fromEntries(proposal.lines.map(l=>[l.role,l.account_code]));
+        require(Object.entries(current).every(([role,code])=>prior[role]===code),'Alkuperäisen tilit muuttuneet; oikaisu vaatii erillisen käsittelyn');
+      }
+      const journal={journal_id:e.uuid(),source_key:proposal.source_key,source_invoice_id:i.invoice_id,source_hash:i.immutable_hash,
+        original_invoice_id:proposal.source.original_invoice?.invoice_id??null,
+        accounting_date:proposal.accounting_date,period_id:proposal.period_id,fiscal_year_id:proposal.fiscal_year_id,
+        proposal_fingerprint:proposal.fingerprint,proposal_json:proposal,status:'POSTED_TEST',approved_by:actor,approved_at:now,
+        review_reason:reason,total_debit_cents:proposal.total_debit_cents,total_credit_cents:proposal.total_credit_cents};
+      t.JournalEntries.push(journal);receiptAudit('journal',journal.journal_id,'POST_TEST',null,null,'ACCOUNTANT_APPROVED');
+      return commit(i.invoice_id,{journal:copy(journal),duplicate:false});
     }
     function creditLimit(invoice){
       if(invoice.kind!=='CREDIT')return;
