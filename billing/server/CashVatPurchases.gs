@@ -196,5 +196,5 @@ const BillingCashVatPurchases_=(()=>{
      return {ok:true,data,request_id:rid,api_version:1};
    }catch(e){return {ok:false,error:{code:e.billingCode||'INTERNAL',message:e.billingCode?e.message:'TEST-ostopalvelun virhe',field_errors:[],retryable:!!e.retryable},request_id:rid,api_version:1};}
  }
- return {routes,writes,enabled,serve};
+ return {routes,writes,enabled,serve,monthlyProposals:(t,e,purchase,policy,asOf,day)=>proposals(t,e,purchase,policy,active(policy),asOf,day).proposals};
 })();

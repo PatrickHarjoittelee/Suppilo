@@ -79,7 +79,7 @@ function setup(){
     DriveApp:{Access:{PRIVATE:'PRIVATE'},getFolderById:id=>{if(id==='SYNTHETIC-PROD-ARCHIVE')return {...privateObject,getName:()=> 'SUPPILO BILLING ARCHIVE PROD'};assert.equal(id,'TEST-ARCHIVE');return mockFolder;},getFileById:id=>{assert.equal(id,'BILL-PROD-SYNTHETIC');return privateObject;}},
     GmailApp:{sendEmail:()=>assert.fail('no real mail')},MailApp:{sendEmail:()=>assert.fail('no real mail')}
   });
-  const api=vm.runInContext(script+'\n;({rpc:billingRpc,setup:setupBillingTest_,read:billingReadTables_,smoke:runBillingSmokeTest_,manualSmoke:runBillingSmokeTest,journalSetup:setupBillingJournalTest,cashVatSetup:setupBillingCashVatTest,cashBankSetup:setupBillingCashVatBankTest,cashPurchaseSetup:setupBillingCashVatPurchasesTest,purchaseIntakeSetup:setupBillingPurchaseIntakeTest,cashExceptionSetup:setupBillingCashVatExceptionTest,combinedCashSmoke:runBillingCashVatSmokeTest,closeCombinedCashSmoke:closeBillingCashVatSmokeTest,verifyCombinedCashSmoke:verifyBillingCashVatSmokeTest,journalSmoke:runBillingJournalSmokeTest,journalRecovery:recoverBillingJournalSmokeTest,journalProductionSetup:setupBillingJournalProduction})',context);
+  const api=vm.runInContext(script+'\n;({rpc:billingRpc,setup:setupBillingTest_,read:billingReadTables_,smoke:runBillingSmokeTest_,manualSmoke:runBillingSmokeTest,journalSetup:setupBillingJournalTest,cashVatSetup:setupBillingCashVatTest,cashBankSetup:setupBillingCashVatBankTest,cashPurchaseSetup:setupBillingCashVatPurchasesTest,purchaseIntakeSetup:setupBillingPurchaseIntakeTest,cashMonthSetup:setupBillingCashVatMonthTest,cashExceptionSetup:setupBillingCashVatExceptionTest,combinedCashSmoke:runBillingCashVatSmokeTest,closeCombinedCashSmoke:closeBillingCashVatSmokeTest,verifyCombinedCashSmoke:verifyBillingCashVatSmokeTest,journalSmoke:runBillingJournalSmokeTest,journalRecovery:recoverBillingJournalSmokeTest,journalProductionSetup:setupBillingJournalProduction})',context);
   function rpc(method,params,request_id=crypto.randomUUID()){return clone(api.rpc({method,params,request_id,api_version:1}));}
   function ok(...args){const r=rpc(...args);assert.equal(r.ok,true,JSON.stringify(r));return r.data;}
   function tables(){return clone(api.read('BILL-TEST',metadata('BILL-TEST').sheets.map(s=>s.properties)));}
@@ -911,4 +911,109 @@ test('#209 TEST intake is denied in synthetic PROD before any document write',()
  const writes=s.writes;assert.throws(()=>s.api.purchaseIntakeSetup());
  for(const method of ['accounting.purchaseIntakeList','accounting.purchaseIntakeGet','accounting.recordPurchaseIntake','accounting.matchPurchaseIntakeBank'])assert.equal(s.rpc(method,{}).ok,false);
  assert.equal(s.writes,writes);assert.deepEqual(s.books.get('BILL-PROD-SYNTHETIC'),target);
+});
+
+test('#232 monthly cash VAT reconciles posted sales, purchase and bank across periods and blocks unresolved packet review',()=>{
+ const s=setup();s.api.setup();
+ for(const [key,fn] of [['BILLING_TEST_JOURNAL_SETUP_ENABLED','journalSetup'],['BILLING_TEST_CASH_VAT_SETUP_ENABLED','cashVatSetup'],
+  ['BILLING_TEST_CASH_BANK_SETUP_ENABLED','cashBankSetup'],['BILLING_TEST_CASH_EXCEPTION_SETUP_ENABLED','cashExceptionSetup'],['BILLING_TEST_CASH_PURCHASE_SETUP_ENABLED','cashPurchaseSetup']]){
+   s.props[key]='true';s.api[fn]();
+ }
+ assert.throws(()=>s.api.cashMonthSetup(),/omistajan/);
+ s.props.BILLING_TEST_CASH_MONTH_SETUP_ENABLED='true';s.api.cashMonthSetup();
+ assert.equal(s.props.BILLING_TEST_CASH_MONTH_SETUP_ENABLED,'false');
+ const old=s.snapshot();s.props.BILLING_TEST_CASH_MONTH_SETUP_ENABLED='true';s.api.cashMonthSetup();assert.deepEqual(s.snapshot(),old);
+ const put=(key,v)=>{const rs=s.books.get('BILL-TEST').sheets.find(x=>x.title==='Settings').rows,old=rs.find(x=>x[0]===key);if(old)old[1]=JSON.stringify(v);else rs.push([key,JSON.stringify(v),1,'2027-01-31T10:00:00Z',owner]);};
+ const roles=['receivables','sales_income','deferred_output_vat','output_vat','bank_clearing'];
+ const journal_accounts=Object.fromEntries(roles.map(r=>[r,'TEST-'+r]));
+ const purchase_accounts=Object.fromEntries(['expense','payables','deferred_input_vat','deductible_input_vat'].map(r=>[r,'TEST-'+r]));
+ const policy={basis:'CASH',preview_enabled:true,eligibility_verified:true,consistent_sales_and_purchases:true,statutory_calendar_turnover_cents:10000000,eligibility_year:'2027',transition_date:'2027-01-01',
+   journal_test_enabled:true,journal_bank_test_enabled:true,journal_bank_required:true,journal_exception_test_enabled:true,purchase_journal_test_enabled:true,monthly_reconciliation_test_enabled:true,
+   journal_chart_verified:true,journal_chart_id:'SYNTHETIC-MONTH-CHART',journal_accounts,purchase_accounts,
+   journal_chart_accounts:[...Object.values(journal_accounts),...Object.values(purchase_accounts),'TEST-BANK'].map(code=>({code})),journal_bank_accounts:{'SYNTHETIC-BANK':'TEST-BANK'},
+   journal_periods:['2027-01','2027-02'].map(period_id=>({period_id,status:'OPEN'}))};
+ put('accounting_sales_v1',{basis:'CASH'});put('accounting_cash_policy_v1',policy);
+ assert.equal(s.ok('accounting.journalConfig',{}).cash_monthly_review_test_only,true);
+ const d=s.ok('invoices.createDraft',{account_id:account,currency:'EUR',rows:[{...line,unit_net_cents:10000}]});
+ const u=s.ok('invoices.updateDraft',{invoice_id:d.invoice.invoice_id,expected_version:d.version,patch:{service_from:day}});
+ const i=s.ok('invoices.issue',{invoice_id:d.invoice.invoice_id,expected_version:u.version}).invoice;
+ // Explicit as_of omitted to use the current fixed day.
+ const approveSale=type=>{const q=s.ok('accounting.cashVatEventProposals',{invoice_id:i.invoice_id}).proposals.find(x=>x.entry_type===type);return s.ok('accounting.approveCashVatEvent',{invoice_id:i.invoice_id,source_key:q.source_key,fingerprint:q.fingerprint,confirm_post:true,review_reason:'Synthetic month'});};
+ approveSale('ACCRUAL');
+ const evidence=x=>({evidence_id:'SYNTHETIC-'+x,evidence_sha256:crypto.createHash('sha256').update('synthetic-'+x).digest('hex')});
+ const review={confirm_review:true,review_reason:'Synthetic purchase month'};
+ const purchase_id=s.ok('accounting.recordCashVatPurchase',{source:{document_kind:'INVOICE',supplier_key:'SYNTHETIC-MONTH-SUPPLIER',document_number:'SYNTHETIC-MONTH-AP',...evidence('MONTH-AP'),invoice_date:day,performance_date:day,gross_cents:12550,vat_cents:2550,currency:'EUR',domestic:true,ordinary:true,fully_deductible:true,tax_code:'FI_STANDARD',vat_bps:2550},...review}).purchase.purchase_id;
+ const approvePurchase=type=>{const q=s.ok('accounting.cashVatPurchaseProposals',{purchase_id}).proposals.find(x=>x.entry_type===type);return s.ok('accounting.approveCashVatPurchaseEvent',{purchase_id,source_key:q.source_key,fingerprint:q.fingerprint,confirm_post:true,review_reason:'Synthetic month'});};
+ approvePurchase('ACCRUAL');
+ s.day('2027-02-01');
+ const payment_id=s.ok('payments.import',{source:'SYNTHETIC',batch_id:'SYNTHETIC-MONTH-SALE',transactions:[{external_account_key:'SYNTHETIC-BANK',external_transaction_id:'SYNTHETIC-MONTH-IN',amount_cents:5020,booking_date:'2027-02-01',reference:i.reference}]}).accepted[0];
+ const q=s.ok('accounting.cashVatBankProposal',{payment_id});s.ok('accounting.approveCashVatBank',{payment_id,fingerprint:q.fingerprint,confirm_post:true,review_reason:'Synthetic month'});
+ approveSale('PAYMENT');
+ s.ok('accounting.recordCashVatPurchasePayment',{purchase_id,payment:{source:'SYNTHETIC',external_account_key:'SYNTHETIC-BANK',external_transaction_id:'SYNTHETIC-MONTH-OUT',amount_cents:5020,booking_date:'2027-02-01',value_date:'2027-02-01',reference:null,...evidence('MONTH-OUT')},...review});
+ approvePurchase('PAYMENT');
+ const report=()=>s.ok('accounting.cashVatMonthlyReconciliation',{period_id:'2027-02'}).packet;
+ let r=report();assert.equal(r.output_vat_cents,1020);assert.equal(r.deductible_input_vat_cents,1020);assert.equal(r.net_vat_cents,0);
+ assert.deepEqual(r.deferred_output_vat,{opening_cents:2550,movement_cents:-1020,closing_cents:1530});assert.deepEqual(r.deferred_input_vat,{opening_cents:2550,movement_cents:-1020,closing_cents:1530});
+ assert.equal(r.bank_clearing_net_credit_cents,0);assert.equal(r.bank_movement_cents,0);assert.equal(r.official_vat_return,false);
+ assert.ok(r.blockers.some(x=>x.code==='MONTH_NOT_ENDED'));assert.ok(r.blockers.some(x=>x.code==='STATUTORY_TURNOVER_UNVERIFIED'));
+ s.day('2027-03-01');policy.journal_periods.forEach(x=>x.status='LOCKED');
+ const checked=name=>({verified:true,...evidence(name),reviewed_on:'2027-03-01'});
+ policy.monthly_review_registers={'2027-02':{bank_statement:{...checked('BANK-COVERAGE'),accounts:[{account_code:'TEST-BANK',opening_cents:10000,closing_cents:10000,net_movement_cents:0}]},receipt_register:checked('RECEIPTS'),opening_register:checked('OPENING'),unsupported_cases:checked('UNSUPPORTED')}};
+ policy.statutory_turnover_registers={'2027':{...checked('TURNOVER'),calendar_year:'2027',method:'STATUTORY_CALENDAR_YEAR',includes_outside_suppilo:true,total_cents:45000000,reviewed_through:'2027-02-28'}};
+ put('accounting_cash_policy_v1',policy);
+ r=report();assert.equal(r.statutory_turnover.statutory_turnover_cents,45000000);assert.equal(r.statutory_turnover.status,'NEAR_LIMIT_REVIEW');assert.ok(r.warnings.includes('STATUTORY_TURNOVER_NEAR_LIMIT'));
+ assert.ok(r.blockers.some(x=>x.code==='RECEIPT_INTAKE_NOT_CONFIGURED'));
+ assert.equal(s.rpc('accounting.reviewCashVatMonth',{period_id:'2027-02',fingerprint:r.fingerprint,confirm_review:true,review_reason:'Synthetic month review'}).ok,false);
+ assert.equal(s.tables().CashVatReviewPackets.length,0);
+ s.props.BILLING_TEST_PURCHASE_INTAKE_SETUP_ENABLED='true';s.api.purchaseIntakeSetup();put('purchase_intake_v1',{test_enabled:true});
+ r=report();assert.equal(r.review_status,'READY_FOR_OWNER_REVIEW',JSON.stringify(r.blockers));assert.equal(r.blocker_count,0);
+ const reviewArgs={period_id:'2027-02',fingerprint:r.fingerprint,confirm_review:true,review_reason:'Synthetic month review'},req=crypto.randomUUID();
+ s.fail(1,true);assert.equal(s.rpc('accounting.reviewCashVatMonth',reviewArgs,req).error.code,'UNKNOWN_OUTCOME');
+ const reviewed=s.ok('accounting.reviewCashVatMonth',reviewArgs,req);
+ assert.equal(reviewed.duplicate,false);assert.equal(reviewed.packet.status,'REVIEWED_TEST');
+ assert.equal(s.ok('accounting.reviewCashVatMonth',reviewArgs).duplicate,true);assert.equal(s.tables().CashVatReviewPackets.length,1);
+ assert.equal(s.ok('accounting.cashVatMonthlyReconciliation',{period_id:'2027-02'}).reviewed_packet.review_matches_current,true);
+ // A late foreign/reverse-charge receipt cannot silently alter a reviewed
+ // packet or create deductible VAT. The current match is explicitly stale.
+ const foreign={supplier_legal_key:'SYNTHETIC-EU-MONTH',supplier_country:'DE',supplier_identity_verified:true,document_number:'SYNTHETIC-EU-SAAS-MONTH',document_kind:'INVOICE',document_date:'2027-02-15',performance_date:'2027-02-15',currency:'EUR',gross_cents:10000,supplier_vat_cents:0,reverse_charge:true,deduction:'FULL',ordinary:true,tax_lines:[{gross_cents:10000,supplier_vat_cents:0,vat_bps:0}]};
+ const fx=s.ok('accounting.recordPurchaseIntake',{source:foreign,evidence:{channel:'ORIGINAL',...evidence('MONTH-FOREIGN')},...review});
+ assert.equal(fx.intake.review_status,'QUARANTINED');
+ const stale=s.ok('accounting.cashVatMonthlyReconciliation',{period_id:'2027-02'});
+ assert.equal(stale.reviewed_packet.review_matches_current,false);assert.ok(stale.packet.blockers.some(x=>x.code==='RECEIPT_REVIEW_PENDING'&&x.detail_codes.includes('REVERSE_CHARGE_REVIEW')));
+ assert.equal(stale.packet.output_vat_cents,1020);assert.equal(stale.packet.deductible_input_vat_cents,1020);
+ assert.equal(s.rpc('accounting.reviewCashVatMonth',{...reviewArgs,fingerprint:stale.packet.fingerprint}).error.code,'CONFLICT');
+ assert.equal(s.tables().CashVatReviewPackets.length,1);
+ s.ok('payments.import',{source:'SYNTHETIC',batch_id:'SYNTHETIC-MONTH-UNMATCHED',transactions:[{external_account_key:'SYNTHETIC-BANK',external_transaction_id:'SYNTHETIC-MONTH-UNMATCHED',amount_cents:1000,booking_date:'2027-02-20'}]});
+ assert.ok(report().blockers.some(x=>x.code==='UNMATCHED_BANK_AMOUNT'));assert.ok(report().blockers.some(x=>x.code==='BANK_ENTRY_UNPOSTED'));
+ const domestic={...foreign,supplier_legal_key:'SYNTHETIC-DOMESTIC-MONTH',supplier_country:'FI',document_number:'SYNTHETIC-DOMESTIC-MONTH',gross_cents:12550,supplier_vat_cents:2550,reverse_charge:false,tax_lines:[{gross_cents:12550,supplier_vat_cents:2550,vat_bps:2550}]};
+ const docEvidence=evidence('MONTH-DOMESTIC');
+ const staged=s.ok('accounting.recordPurchaseIntake',{source:domestic,evidence:{channel:'ORIGINAL',...docEvidence},...review});
+ const linked=s.ok('accounting.recordCashVatPurchase',{source:{document_kind:'INVOICE',supplier_key:domestic.supplier_legal_key,document_number:domestic.document_number,...docEvidence,invoice_date:domestic.document_date,performance_date:domestic.performance_date,gross_cents:12550,vat_cents:2550,currency:'EUR',domestic:true,ordinary:true,fully_deductible:true,tax_code:'FI_STANDARD',vat_bps:2550},...review});
+ s.ok('accounting.matchPurchaseIntakeBank',{intake_id:staged.intake.intake_id,bank:{source:'SYNTHETIC',external_account_key:'SYNTHETIC-BANK',external_transaction_id:'SYNTHETIC-MONTH-MATCH-UNPOSTED',amount_cents:5020,booking_date:'2027-02-16',value_date:'2027-02-16',reference:null,...evidence('MONTH-MATCH')},...review});
+ assert.equal(s.ok('accounting.purchaseIntakeGet',{intake_id:staged.intake.intake_id}).intake.purchase_id,linked.purchase.purchase_id);
+ assert.ok(report().blockers.some(x=>x.code==='INTAKE_BANK_MATCH_UNPOSTED'));assert.ok(report().blockers.some(x=>x.code==='UNPOSTED_ACCRUAL'));
+ policy.statutory_turnover_registers['2027'].total_cents=50000001;put('accounting_cash_policy_v1',policy);
+ assert.ok(report().blockers.some(x=>x.code==='STATUTORY_TURNOVER_LIMIT_EXCEEDED'));
+ assert.ok(s.mutations.every(id=>id==='BILL-TEST'));assert.ok(!s.reads.includes('PROD-NEVER-OPEN'));
+});
+
+test('#232 production cash preflight is read-only and cannot activate posting even with declared evidence',()=>{
+ const s=setup();s.api.setup();const target=clone(s.snapshot());target.title='SUPPILO BILLING PROD';
+ const rows=target.sheets.find(x=>x.title==='Settings').rows,put=(key,v)=>{const r=rows.find(x=>x[0]===key);if(r)r[1]=JSON.stringify(v);else rows.push([key,JSON.stringify(v),1,'2027-01-31T10:00:00Z',owner]);};
+ put('environment','PROD');put('manual_pdf_enabled',true);put('accounting_sales_v1',{basis:'CASH'});
+ s.books.set('BILL-PROD-SYNTHETIC',target);s.books.set('CRM-PROD-SYNTHETIC',{title:'CUSTOM SYNTHETIC PROD CRM',sheets:clone(s.crmBefore)});
+ Object.assign(s.props,{BILLING_ENVIRONMENT:'PROD',BILLING_PROD_MANUAL_ENABLED:'true',BILLING_PROD_TEST_VERIFIED:'true',
+  BILLING_PROD_SHEET_ID:'BILL-PROD-SYNTHETIC',CRM_PRODUCTION_SHEET_ID:'CRM-PROD-SYNTHETIC',BILLING_PROD_OWNER:owner,
+  BILLING_PROD_CRM_TITLE:'CUSTOM SYNTHETIC PROD CRM',BILLING_PROD_ARCHIVE_FOLDER_ID:'SYNTHETIC-PROD-ARCHIVE',BILLING_PROD_EARLIEST_ISSUE_DATE:'2027-01-01'});
+ const writes=s.writes,preflight=()=>s.ok('accounting.cashVatProductionPreflight',{});
+ let p=preflight();assert.equal(p.activation_ready,false);assert.equal(p.evidence_ready,false);assert.equal(p.production_posting_enabled,false);assert.ok(p.blockers.includes('STATUTORY_TURNOVER_VERIFICATION'));
+ const checked=k=>({verified:true,evidence_id:'SYNTHETIC-'+k,evidence_sha256:crypto.createHash('sha256').update(k).digest('hex'),reviewed_on:day});
+ const keys=['verified_chart','opening_receivables','opening_payables','verified_bank_mapping','unsupported_cases_review','cash_vat_election','monthly_packet_review','owner_approval'];
+ put('accounting_cash_preflight_v1',Object.fromEntries(keys.map(k=>[k,checked(k)])));
+ put('accounting_cash_policy_v1',{statutory_turnover_registers:{'2027':{...checked('TURNOVER'),calendar_year:'2027',method:'STATUTORY_CALENDAR_YEAR',includes_outside_suppilo:true,total_cents:50000000,reviewed_through:day}}});
+ p=preflight();assert.equal(p.evidence_ready,false);assert.equal(p.declared_evidence_ready,true);assert.equal(p.actual_records_verified,false);assert.equal(p.activation_ready,false);assert.equal(p.production_posting_enabled,false);assert.deepEqual(p.blockers,['ACTUAL_PRODUCTION_EVIDENCE_NOT_VALIDATED','PRODUCTION_RUNTIME_DISABLED']);assert.equal(p.statutory_turnover.status,'NEAR_LIMIT_REVIEW');
+ assert.equal(s.rpc('accounting.cashVatMonthlyReconciliation',{period_id:'2027-01'}).ok,false);
+ assert.equal(s.rpc('accounting.reviewCashVatMonth',{period_id:'2027-01'}).ok,false);
+ s.props.BILLING_TEST_CASH_MONTH_SETUP_ENABLED='true';assert.throws(()=>s.api.cashMonthSetup());
+ assert.equal(s.writes,writes);
 });
