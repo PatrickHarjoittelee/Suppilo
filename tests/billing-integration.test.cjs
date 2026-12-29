@@ -29,7 +29,7 @@ function fakeCrm(){
 // Runs the actual GAS adapter and RPC in a VM. These fakes deliberately do not
 // expose network, real credentials or any production workbook contents.
 function setup(){
-  let actor=owner, now=day, held=false, writes=0, failAt=Infinity, failAfter=false, archives=0, quotaArmed=false, quotaExhausted=false;
+  let actor=owner, now=day, clockOffset=0, advanceClock=false, held=false, writes=0, failAt=Infinity, failAfter=false, archives=0, quotaArmed=false, quotaTable='JournalEntries',quotaRows=4, quotaExhausted=false;
   let props={BILLING_ENVIRONMENT:'TEST',BILLING_DELIVERY_ENABLED:'false',BILLING_TEST_SHEET_ID:'BILL-TEST',BILLING_TEST_CRM_ID:'CRM-TEST',CRM_PRODUCTION_SHEET_ID:'PROD-NEVER-OPEN',BILLING_TEST_OWNER:owner,BILLING_TEST_ARCHIVE_FOLDER_ID:'TEST-ARCHIVE'};
   const originals=fakeCrm();
   const books=new Map([['BILL-TEST',{title:'SUPPILO BILLING TEST',sheets:[makeSheet('Sheet1',1)]}],['CRM-TEST',{title:'SUPPILO CRM SYNTHETIC TEST',sheets:originals}]]);
@@ -54,11 +54,11 @@ function setup(){
       }else throw Error('Unsupported mock request '+Object.keys(req));
     }
     books.set(id,proposed);mutations.push(id);
-    if(quotaArmed&&proposed.sheets.find(x=>x.title==='JournalEntries')?.rows.length===4){quotaArmed=false;quotaExhausted=true;}
+    if(quotaArmed&&proposed.sheets.find(x=>x.title===quotaTable)?.rows.length===quotaRows){quotaArmed=false;quotaExhausted=true;}
     if(writes===failAt&&failAfter)throw Error('emulated response lost after atomic commit');
     return {replies:[]};
   }
-  class FixedDate extends Date{constructor(...a){super(...(a.length?a:[now+'T10:00:00Z']));}static now(){return new Date(now+'T10:00:00Z').valueOf();}}
+  class FixedDate extends Date{constructor(...a){super(...(a.length?a:[new Date(now+'T10:00:00Z').valueOf()+clockOffset]));}static now(){return new Date(now+'T10:00:00Z').valueOf()+clockOffset;}}
   const enumeration=list=>{let i=0;return {hasNext:()=>i<list.length,next:()=>list[i++]};};
   const digest=bytes=>Array.from(crypto.createHash('sha256').update(typeof bytes==='string'?bytes:Buffer.from(bytes)).digest());
   const privateObject={getOwner:()=>({getEmail:()=>owner}),getSharingAccess:()=> 'PRIVATE',getEditors:()=>[],getViewers:()=>[]};
@@ -75,17 +75,17 @@ function setup(){
     PropertiesService:{getScriptProperties:()=>({getProperties:()=>clone(props),getProperty:k=>props[k]??null,setProperty:(k,v)=>props[k]=v})},
     LockService:{getScriptLock:()=>({tryLock:()=>{if(held)return false;held=true;return true;},releaseLock:()=>{assert.equal(held,true);held=false;}})},
     Sheets:{Spreadsheets:{get:(id)=>metadata(id),Values:{batchGet:(id,p)=>({valueRanges:p.ranges.map(q=>values(id,q))})},batchUpdate:batch}},
-    Utilities:{sleep:ms=>{assert.equal(held,false,'sleep must not hold script lock');sleeps.push(ms);},getUuid:crypto.randomUUID,computeDigest:(_algorithm,s)=>digest(s),DigestAlgorithm:{SHA_256:'SHA_256'},Charset:{UTF_8:'UTF-8'},formatDate:(_date,zone,format)=>{assert.equal(zone,'Europe/Helsinki');assert.equal(format,'yyyy-MM-dd');return now;},newBlob:html=>blob(html)},
+    Utilities:{sleep:ms=>{assert.equal(held,false,'sleep must not hold script lock');sleeps.push(ms);if(advanceClock)clockOffset+=ms;},getUuid:crypto.randomUUID,computeDigest:(_algorithm,s)=>digest(s),DigestAlgorithm:{SHA_256:'SHA_256'},Charset:{UTF_8:'UTF-8'},formatDate:(_date,zone,format)=>{assert.equal(zone,'Europe/Helsinki');assert.equal(format,'yyyy-MM-dd');return now;},newBlob:html=>blob(html)},
     DriveApp:{Access:{PRIVATE:'PRIVATE'},getFolderById:id=>{if(id==='SYNTHETIC-PROD-ARCHIVE')return {...privateObject,getName:()=> 'SUPPILO BILLING ARCHIVE PROD'};assert.equal(id,'TEST-ARCHIVE');return mockFolder;},getFileById:id=>{assert.equal(id,'BILL-PROD-SYNTHETIC');return privateObject;}},
     GmailApp:{sendEmail:()=>assert.fail('no real mail')},MailApp:{sendEmail:()=>assert.fail('no real mail')}
   });
-  const api=vm.runInContext(script+'\n;({rpc:billingRpc,setup:setupBillingTest_,read:billingReadTables_,smoke:runBillingSmokeTest_,manualSmoke:runBillingSmokeTest,journalSetup:setupBillingJournalTest,cashVatSetup:setupBillingCashVatTest,cashBankSetup:setupBillingCashVatBankTest,cashPurchaseSetup:setupBillingCashVatPurchasesTest,cashExceptionSetup:setupBillingCashVatExceptionTest,journalSmoke:runBillingJournalSmokeTest,journalRecovery:recoverBillingJournalSmokeTest,journalProductionSetup:setupBillingJournalProduction})',context);
+  const api=vm.runInContext(script+'\n;({rpc:billingRpc,setup:setupBillingTest_,read:billingReadTables_,smoke:runBillingSmokeTest_,manualSmoke:runBillingSmokeTest,journalSetup:setupBillingJournalTest,cashVatSetup:setupBillingCashVatTest,cashBankSetup:setupBillingCashVatBankTest,cashPurchaseSetup:setupBillingCashVatPurchasesTest,cashExceptionSetup:setupBillingCashVatExceptionTest,combinedCashSmoke:runBillingCashVatSmokeTest,closeCombinedCashSmoke:closeBillingCashVatSmokeTest,verifyCombinedCashSmoke:verifyBillingCashVatSmokeTest,journalSmoke:runBillingJournalSmokeTest,journalRecovery:recoverBillingJournalSmokeTest,journalProductionSetup:setupBillingJournalProduction})',context);
   function rpc(method,params,request_id=crypto.randomUUID()){return clone(api.rpc({method,params,request_id,api_version:1}));}
   function ok(...args){const r=rpc(...args);assert.equal(r.ok,true,JSON.stringify(r));return r.data;}
   function tables(){return clone(api.read('BILL-TEST',metadata('BILL-TEST').sheets.map(s=>s.properties)));}
   function snapshot(){return clone(book('BILL-TEST'));}
   function restore(s){books.set('BILL-TEST',clone(s));}
-  return {api,rpc,ok,tables,snapshot,restore,books,reads,mutations,sleeps,get writes(){return writes;},get archives(){return archives;},files,actor:v=>actor=v,day:v=>now=v,props,hold:()=>held=true,release:()=>held=false,fail:(offset,after)=>{failAt=writes+offset;failAfter=after;},quotaAfterJournal:()=>quotaArmed=true,resetQuota:()=>quotaExhausted=false,crmBefore:clone(originals)};
+  return {api,rpc,ok,tables,snapshot,restore,books,reads,mutations,sleeps,get writes(){return writes;},get archives(){return archives;},files,actor:v=>actor=v,day:v=>{now=v;clockOffset=0;},advanceClock:()=>advanceClock=true,props,hold:()=>held=true,release:()=>held=false,fail:(offset,after)=>{failAt=writes+offset;failAfter=after;},quotaAfterJournal:()=>{quotaTable='JournalEntries';quotaRows=4;quotaArmed=true;},quotaAfterCash:()=>{quotaTable='CashVatEntries';quotaRows=2;quotaArmed=true;},resetQuota:()=>quotaExhausted=false,crmBefore:clone(originals)};
 }
 const line={description:'Testikuukausi Ääkköset <b>',unit:'kk',quantity_milli:1000,unit_net_cents:7968,discount_bps:0,vat_bps:2550,tax_code:'FI_STANDARD'};
 function setupDraft(s){
@@ -794,4 +794,62 @@ test('#232 purchase APIs and migration are denied in synthetic PROD before purch
  const writes=s.writes;assert.throws(()=>s.api.cashPurchaseSetup());
  for(const method of ['accounting.cashVatPurchaseList','accounting.recordCashVatPurchase','accounting.recordCashVatPurchasePayment','accounting.recordCashVatPurchaseCredit','accounting.cashVatPurchaseProposals','accounting.approveCashVatPurchaseEvent','accounting.cashVatPurchaseJournal'])assert.equal(s.rpc(method,{}).ok,false,method);
  assert.equal(s.writes,writes);assert.deepEqual(s.books.get('BILL-PROD-SYNTHETIC'),target);
+});
+
+test('#232 combined cash TEST editor smoke resumes exact plan after lost response and quota, restores prior test chart',()=>{
+ const s=setup();s.api.setup();
+ s.props.BILLING_TEST_JOURNAL_SETUP_ENABLED='true';s.api.journalSetup();
+ s.props.BILLING_TEST_JOURNAL_SMOKE_ENABLED='true';s.api.journalSmoke();
+ s.props.BILLING_TEST_CASH_VAT_SETUP_ENABLED='true';s.api.cashVatSetup();
+ s.props.BILLING_TEST_CASH_BANK_SETUP_ENABLED='true';s.api.cashBankSetup();
+ s.props.BILLING_TEST_CASH_EXCEPTION_SETUP_ENABLED='true';s.api.cashExceptionSetup();
+ s.props.BILLING_TEST_CASH_PURCHASE_SETUP_ENABLED='true';s.api.cashPurchaseSetup();
+ const original=s.tables(),stableSettings=rows=>rows.filter(r=>r.key!=='next_invoice_number');
+ assert.throws(()=>s.api.combinedCashSmoke(),/sallittu/);
+ assert.equal(s.props.BILLING_TEST_CASH_SMOKE_PLAN,undefined);
+ s.advanceClock();
+ const run=()=>{s.props.BILLING_TEST_CASH_SMOKE_STEP_ENABLED='true';return s.api.combinedCashSmoke();};
+ // Lose the response after the first draft commit; cleanup still restores
+ // exact prior settings. The persisted plan keeps the original request ID.
+ s.fail(2,true);assert.throws(run,/UNKNOWN_OUTCOME/);
+ assert.equal(s.props.BILLING_TEST_CASH_SMOKE_STEP_ENABLED,'false');
+ const interrupted=JSON.parse(s.props.BILLING_TEST_CASH_SMOKE_PLAN);
+ assert.equal(interrupted.index,0);assert.equal(s.tables().Invoices.length,original.Invoices.length+1);
+ assert.deepEqual(stableSettings(s.tables().Settings),stableSettings(original.Settings));
+ s.quotaAfterCash();
+ assert.throws(run,/UNKNOWN_OUTCOME/);
+ assert.equal(s.props.BILLING_TEST_CASH_SMOKE_STEP_ENABLED,'false');
+ const quota=JSON.parse(s.props.BILLING_TEST_CASH_SMOKE_PLAN);
+ assert.equal(quota.index,3);assert.deepEqual(quota.ids,interrupted.ids);
+ s.resetQuota();
+ assert.equal(s.tables().CashVatEntries.length,1);
+ let result;
+ for(let n=0;n<10;n++){result=run();assert.equal(s.props.BILLING_TEST_CASH_SMOKE_STEP_ENABLED,'false');if(result.status!=='ACTIVE')break;assert.equal(result.configuration_restored,true);assert.deepEqual(stableSettings(s.tables().Settings),stableSettings(original.Settings));}
+ assert.equal(result.test_only,true);assert.equal(result.sales_entries,6);assert.equal(result.bank_entries,1);assert.equal(result.exception_evidence,2);assert.equal(result.purchase_entries,3);
+ assert.equal(result.sales_output_vat_cents,1530);assert.equal(result.fully_credited_output_vat_cents,0);assert.equal(result.purchase_deductible_vat_cents,0);assert.equal(result.purchase_deferred_vat_cents,2550);assert.equal(result.duplicate_post_blocked,true);
+ assert.deepEqual(stableSettings(s.tables().Settings),stableSettings(original.Settings));
+ assert.equal(s.tables().Settings.find(r=>r.key==='next_invoice_number').value_json,original.Settings.find(r=>r.key==='next_invoice_number').value_json+3);
+ const final=JSON.parse(s.props.BILLING_TEST_CASH_SMOKE_PLAN);assert.equal(final.status,'COMPLETE');assert.deepEqual(final.ids,interrupted.ids);
+ const writes=s.writes;s.props.BILLING_TEST_CASH_SMOKE_VERIFY_ENABLED='true';assert.deepEqual(clone(s.api.verifyCombinedCashSmoke()),clone(result));assert.equal(s.writes,writes);
+ assert.equal(s.props.BILLING_TEST_CASH_SMOKE_VERIFY_ENABLED,'false');
+ s.props.BILLING_TEST_CASH_SMOKE_CLOSE_ENABLED='true';assert.equal(s.api.closeCombinedCashSmoke().status,'COMPLETE');assert.equal(s.writes,writes);
+ assert.ok(s.sleeps.includes(12000));assert.ok(s.mutations.every(id=>id==='BILL-TEST'));assert.ok(!s.reads.includes('PROD-NEVER-OPEN'));
+});
+
+test('#232 combined cash TEST explicit close disarms an incomplete plan without deleting history',()=>{
+ const s=setup();s.api.setup();
+ for(const [key,fn] of [['BILLING_TEST_JOURNAL_SETUP_ENABLED','journalSetup'],['BILLING_TEST_CASH_VAT_SETUP_ENABLED','cashVatSetup'],
+  ['BILLING_TEST_CASH_BANK_SETUP_ENABLED','cashBankSetup'],['BILLING_TEST_CASH_EXCEPTION_SETUP_ENABLED','cashExceptionSetup'],['BILLING_TEST_CASH_PURCHASE_SETUP_ENABLED','cashPurchaseSetup']]){
+   s.props[key]='true';s.api[fn]();
+ }
+ const original=s.tables();
+ s.props.BILLING_TEST_CASH_SMOKE_STEP_ENABLED='true';s.fail(2,true);
+ assert.throws(()=>s.api.combinedCashSmoke(),/UNKNOWN_OUTCOME/);
+ const saved=s.tables();assert.equal(saved.Invoices.length,1);assert.deepEqual(saved.Settings,original.Settings);
+ s.props.BILLING_TEST_CASH_SMOKE_CLOSE_ENABLED='true';
+ const closed=s.api.closeCombinedCashSmoke();assert.equal(closed.status,'ABORTED');assert.equal(closed.restored,true);
+ assert.equal(s.props.BILLING_TEST_CASH_SMOKE_CLOSE_ENABLED,'false');assert.deepEqual(s.tables(),saved);
+ s.props.BILLING_TEST_CASH_SMOKE_STEP_ENABLED='true';assert.throws(()=>s.api.combinedCashSmoke(),/nollata/);assert.equal(s.props.BILLING_TEST_CASH_SMOKE_STEP_ENABLED,'false');assert.deepEqual(s.tables(),saved);
+ s.props.BILLING_ENVIRONMENT='PROD';s.props.BILLING_TEST_CASH_SMOKE_STEP_ENABLED='true';const reads=s.reads.length;
+ assert.throws(()=>s.api.combinedCashSmoke(),/omistaja/);assert.equal(s.reads.length,reads);
 });

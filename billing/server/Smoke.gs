@@ -294,6 +294,8 @@ function doGet(){
     return HtmlService.createTemplateFromFile('SalesConsole').evaluate().setTitle('Suppilo – Myyntilaskut');
   }
   if(['BILLING_TEST_SMOKE_ENABLED','BILLING_TEST_JOURNAL_SMOKE_ENABLED','BILLING_TEST_JOURNAL_RECOVERY_ENABLED'].some(k=>PropertiesService.getScriptProperties().getProperty(k)==='true'))billingFail_('CONFIG_MISMATCH','Manuaalinen testiajo käynnissä');
+  const cashPlan=PropertiesService.getScriptProperties().getProperty('BILLING_TEST_CASH_SMOKE_PLAN');
+  if(cashPlan&&JSON.parse(cashPlan).status==='ACTIVE')billingFail_('CONFIG_MISMATCH','Cash ALV -testisuunnitelma on kesken');
   return HtmlService.createTemplateFromFile('SmokeConsole').evaluate().setTitle('Suppilo – TEST-laskutus');
 }
 function includeBillingClient_(){
