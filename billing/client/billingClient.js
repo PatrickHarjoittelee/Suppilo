@@ -27,7 +27,7 @@
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
   else root.billingClient = factory();
-})(typeof self !== 'undefined' ? self : this, function () {
+})(typeof self !== 'undefined' ? self : this, function createBillingClient() {
   'use strict';
 
   function uuid() {
@@ -687,5 +687,5 @@
   // tämä on hiljainen no-op.
   function setActorRoles(roles) { if (activeTransport && activeTransport.setActorRoles) activeTransport.setActorRoles(roles); }
 
-  return { call: call, setTransport: setTransport, useMockFixture: useMockFixture, createMockTransport: createMockTransport, createGoogleScriptTransport: createGoogleScriptTransport, reviewPending: reviewPending, setActorRoles: setActorRoles };
+  return { createIsolatedClient: createBillingClient, call: call, setTransport: setTransport, useMockFixture: useMockFixture, createMockTransport: createMockTransport, createGoogleScriptTransport: createGoogleScriptTransport, reviewPending: reviewPending, setActorRoles: setActorRoles };
 });
