@@ -443,3 +443,68 @@ test('#232 optional synthetic PROD journal migration is one-shot and additive, p
  assert.equal(s.writes,count);assert.equal(s.props.BILLING_PROD_JOURNAL_SETUP_ENABLED,'false');
  assert.deepEqual(s.snapshot(),initial);
 });
+
+test('#232 cash VAT preview reads persisted TEST invoice, allocations and credit notes without any journal writes',()=>{
+ const s=setup();s.api.setup();
+ const put=(key,value_json)=>{
+   const rows=s.books.get('BILL-TEST').sheets.find(x=>x.title==='Settings').rows,old=rows.find(x=>x[0]===key);
+   if(old)old[1]=JSON.stringify(value_json);else rows.push([key,JSON.stringify(value_json),1,'2027-01-31T10:00:00Z',owner]);
+ };
+ const policy={basis:'CASH',preview_enabled:true,eligibility_verified:true,consistent_sales_and_purchases:true,statutory_calendar_turnover_cents:50000000,eligibility_year:'2027',transition_date:'2027-01-01',credit_allocations:{}};
+ put('accounting_sales_v1',{basis:'CASH'});put('accounting_cash_policy_v1',policy);
+ const c=s.ok('accounting.journalConfig',{});assert.equal(c.basis,'CASH');assert.equal(c.enabled,false);assert.equal(c.cash_activation_ready,false);assert.equal(c.cash_preview_test_only,true);assert.equal(c.cash_eligibility.status,'NEAR_LIMIT_REVIEW');
+ const d=s.ok('invoices.createDraft',{account_id:account,currency:'EUR',rows:[{...line,unit_net_cents:10000}]});
+ const prepared=s.ok('invoices.updateDraft',{invoice_id:d.invoice.invoice_id,expected_version:d.version,patch:{service_from:day}});
+ const i=s.ok('invoices.issue',{invoice_id:d.invoice.invoice_id,expected_version:prepared.version});
+ const preview=(as_of)=>s.ok('accounting.cashVatInvoicePreview',{invoice_id:i.invoice.invoice_id,as_of});
+ assert.equal(preview(day).reportable_vat_cents,0);assert.equal(preview(day).deferred_vat_cents,2550);
+ s.day('2027-02-01');
+ const bank={external_account_key:'SYNTHETIC-CASH',external_transaction_id:'SYNTHETIC-PARTIAL',amount_cents:5020,booking_date:'2027-02-01',reference:i.invoice.reference};
+ const tx={source:'SYNTHETIC',batch_id:'SYNTHETIC-CASH-1',transactions:[bank]};
+ s.ok('payments.import',tx);s.ok('payments.import',tx);
+ const paid=preview('2027-02-01');assert.equal(paid.reportable_vat_cents,1020);assert.equal(paid.deferred_vat_cents,1530);
+ assert.equal(paid.events.length,1);assert.equal(paid.events[0].reference,i.invoice.reference);assert.ok(paid.events[0].allocation_id);
+ s.day('2027-02-02');
+ const credit=amount=>{const x=s.ok('invoices.creditDraft',{original_invoice_id:i.invoice.invoice_id,rows:[{original_row_id:i.rows[0].row_id,quantity_milli:1000,unit_net_cents:amount}],reason:'Synthetic cash VAT credit'});return s.ok('invoices.issue',{invoice_id:x.invoice.invoice_id,expected_version:x.version});};
+ const partial=credit(6000);
+ assert.equal(s.rpc('accounting.cashVatInvoicePreview',{invoice_id:i.invoice.invoice_id,as_of:'2027-02-02'}).error.code,'VALIDATION');
+ policy.credit_allocations[partial.invoice.invoice_id]={pending:{gross_cents:7530,vat_cents:1530}};put('accounting_cash_policy_v1',policy);
+ const unpaidCredit=preview('2027-02-02');assert.equal(unpaidCredit.reportable_vat_cents,1020);assert.equal(unpaidCredit.deferred_vat_cents,0);assert.equal(unpaidCredit.events.at(-1).recognized_vat_delta_cents,0);
+ s.day('2027-02-03');credit(4000);
+ const snapshot=s.snapshot(),before=s.writes,full=preview('2027-02-03');
+ assert.equal(full.reportable_vat_cents,0);assert.equal(full.refund_due_gross_cents,5020);assert.equal(full.events.at(-1).recognized_vat_delta_cents,-1020);
+ assert.deepEqual(s.snapshot(),snapshot);assert.equal(s.writes,before);
+ assert.equal(s.rpc('accounting.approveSalesProposal',{invoice_id:i.invoice.invoice_id}).error.code,'NOT_READY');
+ assert.ok(s.mutations.every(id=>id==='BILL-TEST'));assert.ok(!s.reads.includes('PROD-NEVER-OPEN'));
+});
+test('#232 persisted TEST cash VAT reversal derives date from bank booking and restores deferred amount',()=>{
+ const s=setup();s.api.setup();
+ const rows=s.books.get('BILL-TEST').sheets.find(x=>x.title==='Settings').rows;
+ rows.push(['accounting_sales_v1',JSON.stringify({basis:'CASH'}),1,'2027-01-31T10:00:00Z',owner]);
+ rows.push(['accounting_cash_policy_v1',JSON.stringify({basis:'CASH',preview_enabled:true,eligibility_verified:true,consistent_sales_and_purchases:true,statutory_calendar_turnover_cents:10000000,eligibility_year:'2027',transition_date:'2027-01-01'}),1,'2027-01-31T10:00:00Z',owner]);
+ const d=s.ok('invoices.createDraft',{account_id:account,currency:'EUR',rows:[{...line,unit_net_cents:10000}]});
+ const prep=s.ok('invoices.updateDraft',{invoice_id:d.invoice.invoice_id,expected_version:d.version,patch:{service_from:day}});
+ const i=s.ok('invoices.issue',{invoice_id:d.invoice.invoice_id,expected_version:prep.version});
+ const bank={external_account_key:'SYNTHETIC-BANK',external_transaction_id:'SYNTHETIC-PAY',amount_cents:5020,booking_date:'2027-02-01',reference:i.invoice.reference};
+ s.day('2027-02-01');const pm=s.ok('payments.import',{source:'SYNTHETIC',batch_id:'SYNTHETIC-PAY',transactions:[bank]}).accepted[0];
+ s.day('2027-02-20');s.ok('payments.import',{source:'SYNTHETIC',batch_id:'SYNTHETIC-REV',transactions:[{...bank,external_transaction_id:'SYNTHETIC-REV',booking_date:'2027-02-20',amount_cents:-5020,reverses_payment_id:pm}]});
+ const p=s.ok('accounting.cashVatInvoicePreview',{invoice_id:i.invoice.invoice_id,as_of:'2027-02-20'});
+ assert.equal(p.reportable_vat_cents,0);assert.equal(p.deferred_vat_cents,2550);assert.equal(p.events[1].date,'2027-02-20');
+ assert.equal(p.events[1].recognized_vat_delta_cents,-1020);assert.ok(p.events[1].reverses_event_id);
+});
+
+test('#232 synthetic purchase VAT projection through TEST RPC, statutory threshold guard and no posting',()=>{
+ const s=setup();s.api.setup();const rows=s.books.get('BILL-TEST').sheets.find(x=>x.title==='Settings').rows;
+ const policy={basis:'CASH',preview_enabled:true,eligibility_verified:true,consistent_sales_and_purchases:true,statutory_calendar_turnover_cents:50000000,eligibility_year:'2027',transition_date:'2027-01-01'};
+ rows.push(['accounting_sales_v1',JSON.stringify({basis:'CASH'}),1,'2027-01-31T10:00:00Z',owner]);
+ rows.push(['accounting_cash_policy_v1',JSON.stringify(policy),1,'2027-01-31T10:00:00Z',owner]);
+ const source={kind:'PURCHASE',source_id:'SYNTHETIC-PURCHASE',currency:'EUR',domestic:true,ordinary:true,tax_code:'FI_STANDARD',vat_bps:2550,fully_deductible:true,performance_date:'2027-01-15',gross_cents:12550,vat_cents:2550,transition:'POST_CUTOVER'};
+ const events=[{type:'PAYMENT',event_id:'SYNTHETIC-AP1',date:'2027-02-01',sequence:1,gross_cents:5020,approved:true,evidence_id:'SYNTHETIC-AP-ALLOCATION',reason:'Synthetic AP approval'}];
+ const before=s.snapshot(),p=s.ok('accounting.cashVatPreview',{source,events,as_of:'2028-03-01'});
+ assert.equal(p.reportable_vat_cents,1020);assert.equal(p.vat_direction,'DEDUCTIBLE_INPUT');assert.equal(p.deferred_vat_cents,1530);
+ assert.deepEqual(p.periods,[{period_id:'2027-02',recognized_vat_delta_cents:1020}]);assert.equal(p.official_vat_return,false);assert.deepEqual(s.snapshot(),before);
+ rows.find(r=>r[0]==='accounting_cash_policy_v1')[1]=JSON.stringify({...policy,statutory_calendar_turnover_cents:50000001});
+ assert.equal(s.ok('accounting.journalConfig',{}).cash_eligibility.status,'LIMIT_EXCEEDED_REVIEW');
+ assert.equal(s.rpc('accounting.cashVatPreview',{source,events,as_of:'2028-03-01'}).error.code,'VALIDATION');
+ s.actor(viewer);assert.equal(s.rpc('accounting.cashVatPreview',{source,events,as_of:'2028-03-01'}).error.code,'FORBIDDEN');
+});
