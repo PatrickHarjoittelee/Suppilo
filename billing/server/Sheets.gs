@@ -32,7 +32,7 @@ function billingProductionConfig_(p){
   const folder=DriveApp.getFolderById(p.BILLING_PROD_ARCHIVE_FOLDER_ID);
   if(folder.getName()!=='SUPPILO BILLING ARCHIVE PROD')billingFail_('CONFIG_MISMATCH','Arkiston nimi ei täsmää');
   billingRequirePrivate_(folder,owner);
-  return {billing,crm,bm,owner,mode:'PROD'};
+  return {billing,crm,bm,owner,mode:'PROD',earliestIssueDate:p.BILLING_PROD_EARLIEST_ISSUE_DATE};
 }
 function billingConfig_(){
   const p=PropertiesService.getScriptProperties().getProperties();
@@ -82,7 +82,7 @@ function billingEnvironment_(cfg,actor){
     }catch(e){billingFail_('UNKNOWN_OUTCOME','Tallennusta ei voitu varmistaa');}
   }
   const lookup=()=>crm||(crm=billingCrmRead_(cfg.crm));
-  return {actor,mode:cfg.mode,owner:cfg.owner,lock:billingLock_,load,commit,uuid:()=>Utilities.getUuid(),hash:billingHash_,now:()=>new Date().toISOString(),today:()=>Utilities.formatDate(new Date(),'Europe/Helsinki','yyyy-MM-dd'),
+  return {actor,mode:cfg.mode,owner:cfg.owner,earliestIssueDate:cfg.earliestIssueDate,lock:billingLock_,load,commit,uuid:()=>Utilities.getUuid(),hash:billingHash_,now:()=>new Date().toISOString(),today:()=>Utilities.formatDate(new Date(),'Europe/Helsinki','yyyy-MM-dd'),
     crm:{searchAccounts:q=>lookup().searchAccounts(q),getCrmAccount:id=>lookup().getCrmAccount(id),getCrmContact:(a,c)=>lookup().getCrmContact(a,c),getCrmDeal:(a,d)=>lookup().getCrmDeal(a,d)}};
 }
 function billingCell_(k,value){
