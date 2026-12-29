@@ -165,3 +165,9 @@ ja käytä ainoastaan samaa palautusfunktiota, ei uutta suunnitelmaa. Jos jokin
 kymmenestä alkuperäisestä askeleesta puuttuu, palautus ei tee sitä itse,
 vaan pysäyttää testin ja yrittää sulkea TEST-kirjauslipun. Tämä toiminto ei
 ole tuotantoa varten eikä muuta uuden laskun numerointia.
+
+Uusi kokonainen TEST-journal-savuajo rytmittää 15 RPC-kutsua 8,5 sekunnin
+välein (n. 128 s odotusta, palveluaika lisäksi). Odotus ei pidä skriptilukkoa.
+Tämä pienentää Sheetsin lukukiintiöpiikkiä mutta muiden rinnakkaisten
+lukijoiden takia ei takaa kiintiötä. Valmiiden kolmen kirjauksen palautus
+käyttää yllä kuvattua lyhyttä palautuspolkua, ei koko hidastettua ajoa.

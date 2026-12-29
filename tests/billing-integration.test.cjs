@@ -33,7 +33,7 @@ function setup(){
   let props={BILLING_ENVIRONMENT:'TEST',BILLING_DELIVERY_ENABLED:'false',BILLING_TEST_SHEET_ID:'BILL-TEST',BILLING_TEST_CRM_ID:'CRM-TEST',CRM_PRODUCTION_SHEET_ID:'PROD-NEVER-OPEN',BILLING_TEST_OWNER:owner,BILLING_TEST_ARCHIVE_FOLDER_ID:'TEST-ARCHIVE'};
   const originals=fakeCrm();
   const books=new Map([['BILL-TEST',{title:'SUPPILO BILLING TEST',sheets:[makeSheet('Sheet1',1)]}],['CRM-TEST',{title:'SUPPILO CRM SYNTHETIC TEST',sheets:originals}]]);
-  const reads=[], mutations=[], files=new Map();
+  const reads=[], mutations=[], sleeps=[], files=new Map();
   function book(id){reads.push(id);if(quotaExhausted)throw Error('Quota exceeded for Sheets read requests per minute per user');assert.notEqual(id,'PROD-NEVER-OPEN','production ID must never be opened');assert.ok(books.has(id),'only synthetic workbooks exist');return books.get(id);}
   function metadata(id){const b=book(id);return {spreadsheetId:id,properties:{title:b.title},sheets:b.sheets.map(({rows,...properties})=>({properties:clone(properties)}))};}
   function values(id,query){const b=book(id),name=query.match(/^'([^']+)'/)?.[1]||query.split('!')[0];const s=b.sheets.find(x=>x.title===name);assert.ok(s,'missing sheet '+name);return {range:query,values:matrixRows(s.rows)};}
@@ -74,7 +74,7 @@ function setup(){
     PropertiesService:{getScriptProperties:()=>({getProperties:()=>clone(props),getProperty:k=>props[k]??null,setProperty:(k,v)=>props[k]=v})},
     LockService:{getScriptLock:()=>({tryLock:()=>{if(held)return false;held=true;return true;},releaseLock:()=>{assert.equal(held,true);held=false;}})},
     Sheets:{Spreadsheets:{get:(id)=>metadata(id),Values:{batchGet:(id,p)=>({valueRanges:p.ranges.map(q=>values(id,q))})},batchUpdate:batch}},
-    Utilities:{getUuid:crypto.randomUUID,computeDigest:(_algorithm,s)=>digest(s),DigestAlgorithm:{SHA_256:'SHA_256'},Charset:{UTF_8:'UTF-8'},formatDate:(_date,zone,format)=>{assert.equal(zone,'Europe/Helsinki');assert.equal(format,'yyyy-MM-dd');return now;},newBlob:html=>blob(html)},
+    Utilities:{sleep:ms=>{assert.equal(held,false,'sleep must not hold script lock');sleeps.push(ms);},getUuid:crypto.randomUUID,computeDigest:(_algorithm,s)=>digest(s),DigestAlgorithm:{SHA_256:'SHA_256'},Charset:{UTF_8:'UTF-8'},formatDate:(_date,zone,format)=>{assert.equal(zone,'Europe/Helsinki');assert.equal(format,'yyyy-MM-dd');return now;},newBlob:html=>blob(html)},
     DriveApp:{getFolderById:id=>{assert.equal(id,'TEST-ARCHIVE');return mockFolder;}},
     GmailApp:{sendEmail:()=>assert.fail('no real mail')},MailApp:{sendEmail:()=>assert.fail('no real mail')}
   });
@@ -84,7 +84,7 @@ function setup(){
   function tables(){return clone(api.read('BILL-TEST',metadata('BILL-TEST').sheets.map(s=>s.properties)));}
   function snapshot(){return clone(book('BILL-TEST'));}
   function restore(s){books.set('BILL-TEST',clone(s));}
-  return {api,rpc,ok,tables,snapshot,restore,books,reads,mutations,get writes(){return writes;},get archives(){return archives;},files,actor:v=>actor=v,day:v=>now=v,props,hold:()=>held=true,release:()=>held=false,fail:(offset,after)=>{failAt=writes+offset;failAfter=after;},quotaAfterJournal:()=>quotaArmed=true,resetQuota:()=>quotaExhausted=false,crmBefore:clone(originals)};
+  return {api,rpc,ok,tables,snapshot,restore,books,reads,mutations,sleeps,get writes(){return writes;},get archives(){return archives;},files,actor:v=>actor=v,day:v=>now=v,props,hold:()=>held=true,release:()=>held=false,fail:(offset,after)=>{failAt=writes+offset;failAfter=after;},quotaAfterJournal:()=>quotaArmed=true,resetQuota:()=>quotaExhausted=false,crmBefore:clone(originals)};
 }
 const line={description:'Testikuukausi Ääkköset <b>',unit:'kk',quantity_milli:1000,unit_net_cents:7968,discount_bps:0,vat_bps:2550,tax_code:'FI_STANDARD'};
 function setupDraft(s){
@@ -359,6 +359,7 @@ test('#232 actual owner-only journal rehearsal preserves prior synthetic smoke c
  const result=clone(s.api.journalSmoke());
  assert.deepEqual(result.output_vat_cents,[2550,1530,0]);assert.deepEqual(result.net_sales_cents,[10000,6000,0]);
  assert.equal(result.duplicate_post_blocked,true);assert.equal(result.unrelated_chain_unchanged,true);
+ assert.equal(s.sleeps.length,15);assert.ok(s.sleeps.every(ms=>ms===8500));
  assert.equal(s.props.BILLING_TEST_JOURNAL_SMOKE_ENABLED,'false');
  const after=s.tables();assert.equal(after.Settings.find(r=>r.key==='accounting_journal_test_enabled').value_json,false);
  assert.equal(after.Invoices.length,before.Invoices.length+3);

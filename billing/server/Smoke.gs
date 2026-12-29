@@ -122,6 +122,10 @@ function runBillingJournalSmokeTest_(){
     env.commit(t);
   });
   const call=(method,params,step)=>{
+    // Each RPC may perform multiple Sheet reads. Space the manual synthetic
+    // calls (outside locks) to avoid a 60/minute/user burst. Fifteen calls
+    // spend ~128s waiting; other users' traffic may still require recovery.
+    if(typeof Utilities.sleep==='function')Utilities.sleep(8500);
     const r=billingRpc({api_version:1,method,params,request_id:step?plan.ids[step]:env.uuid()});
     if(!r.ok)billingFail_(r.error.code,'Kirjanpitotesti keskeytyi: '+method+' ('+r.error.code+')');
     return r.data;
