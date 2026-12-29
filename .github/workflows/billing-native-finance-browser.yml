@@ -1,0 +1,39 @@
+name: Native finance browser smoke (synthetic)
+on:
+  pull_request:
+    paths:
+      - 'crm.html'
+      - 'billing/client/**'
+      - 'billing/server/SalesConsole.html'
+      - 'tools/**'
+      - 'tests/billing-native-finance.test.cjs'
+      - '.github/workflows/billing-native-finance-browser.yml'
+  push:
+    paths:
+      - 'crm.html'
+      - 'billing/client/**'
+      - 'billing/server/SalesConsole.html'
+      - 'tools/**'
+      - 'tests/billing-native-finance.test.cjs'
+      - '.github/workflows/billing-native-finance-browser.yml'
+permissions:
+  contents: read
+jobs:
+  native-browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install pinned browser test dependency
+        run: |
+          npm install --prefix "$RUNNER_TEMP/finance-playwright" --no-save --no-audit playwright@1.58.2
+          "$RUNNER_TEMP/finance-playwright/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Exercise actual CRM path with synthetic local gateway at mobile and desktop widths
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/finance-playwright/node_modules"
+          export CHROMIUM="$(node -p "require('playwright').chromium.executablePath()")"
+          node tools/test-native-finance-browser.cjs

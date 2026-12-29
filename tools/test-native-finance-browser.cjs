@@ -26,12 +26,13 @@ const server=http.createServer((req,res)=>{
    });
    await page.locator('.tab[data-tab="reskontra"]').click();
    await page.getByRole('tab',{name:'Myyntilaskut'}).waitFor();
-   assert.match(await page.locator('[data-native-finance]').innerText(),/TEST-rajapintaa ei ole vielä julkaistu/);
-   assert.equal(await page.locator('input#search').count(),0);
+   assert.match(await page.locator('[data-native-finance] .status').innerText(),/TEST-rajapintaa ei ole vielä julkaistu/);
+   assert.equal(await page.locator('[data-native-finance] input#search').count(),0);
+   assert.match(await page.locator('[data-native-finance] .offline').innerText(),/Tallennetut laskut/);
    await page.getByRole('tab',{name:'Ostolaskut'}).click();
-   assert.match(await page.locator('[data-native-finance]').innerText(),/Tarkista synteettiset ostolaskut/);
+   assert.match(await page.locator('[data-native-finance] .offline').innerText(),/Tarkista synteettiset ostolaskut/);
    await page.getByRole('tab',{name:'Kirjanpito'}).click();
-   assert.match(await page.locator('[data-native-finance]').innerText(),/Tarkista päiväkirja/);
+   assert.match(await page.locator('[data-native-finance] .offline').innerText(),/Tarkista päiväkirja/);
    await page.evaluate(()=>{
      globalThis.suppiloNativeFinance.logout();
      globalThis.suppiloBillingGatewayConfig={environment:'TEST',origin:'https://synthetic.example.invalid',googleClientId:'synthetic.apps.googleusercontent.com'};
@@ -104,7 +105,7 @@ const server=http.createServer((req,res)=>{
    assert.equal(await page.evaluate(async()=> (await billingClient.call('account.summary',{account_id:'REAL'})).error.code),'NOT_READY');
    await page.getByRole('button',{name:'Katkaise TEST-yhteys'}).click();
    assert.equal(await page.locator('[data-native-finance] #name').count(),0);
-   assert.equal((await page.locator('[data-native-finance]').innerText()).includes('TEST-BROWSER-1'),false);
+   assert.equal((await page.locator('[data-native-finance] .offline').innerText()).includes('TEST-BROWSER-1'),false);
    console.log(viewport.width+' px native CRM route, synthetic sales flow + read-only purchases/accounting + disconnect passed',methods.join(', '));
    assert.deepEqual(errors,[]);
    await page.close();

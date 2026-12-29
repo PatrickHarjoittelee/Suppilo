@@ -27,6 +27,9 @@ input[type="date"],input[type="month"]{color-scheme:dark}
 #message{white-space:pre-wrap;overflow-wrap:anywhere;min-height:0;margin:.4rem 0;color:var(--yellow,#ffd54f)}
 #list{display:grid;gap:.25rem}
 #list button{width:100%;text-align:left;overflow-wrap:anywhere}
+.offline-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:.6rem;margin:.75rem 0}
+.offline-card{border:1px solid var(--border,#354d7a);border-radius:var(--radius,8px);padding:.75rem;background:var(--bg3,#2d4068);min-width:0}
+.offline-card h3{margin:0 0 .4rem}.offline-card p,.offline-card small{font-size:.82rem;color:var(--text2,#9baac5)}
 .notice,.muted{font-size:.85rem;color:var(--text2,#9baac5);line-height:1.55}
 .tablewrap{overflow-x:auto;max-width:100%;-webkit-overflow-scrolling:touch}
 table{width:100%;border-collapse:collapse;font-size:.85rem}

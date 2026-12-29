@@ -4,9 +4,15 @@
 })(typeof self!=='undefined'?self:globalThis,function(){
   'use strict';
   const tabs=[
-    ['sales','Myyntilaskut','Luo, tarkista ja vahvista synteettisiä myynti- ja hyvityslaskuja.'],
-    ['purchases','Ostolaskut','Tarkista synteettiset ostolaskut, kuitit ja ostotositteiden vastaanotto.'],
-    ['accounting','Kirjanpito','Tarkista päiväkirja, pääkirja, avaustase sekä maksuperusteisen ALV:n valmius.']
+    ['sales','Myyntilaskut','Luo, tarkista ja vahvista synteettisiä myynti- ja hyvityslaskuja.',[
+      ['Uusi lasku','Asiakas, laskurivit, esikatselu ja vahvistus.'],
+      ['Tallennetut laskut','Laskuluonnokset, laskut ja hyvityslaskut.']]],
+    ['purchases','Ostolaskut','Tarkista synteettiset ostolaskut, kuitit ja ostotositteiden vastaanotto.',[
+      ['Ostolaskut ja kuitit','Tositteet ja tarkistettavat ostot.'],
+      ['Tositteiden vastaanotto','Lähteet, duplikaatit ja ALV-tarkistus.']]],
+    ['accounting','Kirjanpito','Tarkista päiväkirja, pääkirja, avaustase sekä maksuperusteisen ALV:n valmius.',[
+      ['Päiväkirja','Kirjaukset päiväjärjestyksessä.'],['Pääkirja','Kirjaukset kirjanpitotileittäin.'],
+      ['ALV-täsmäytys','Kuukausittainen tarkistus.'],['Avaustase','Vanhat avoimet erät ja alkusaldot.']]]
   ];
   let mounted=null;
   function tokenExpiry(token){
@@ -28,7 +34,7 @@
       '<div class="nav" role="tablist" aria-label="Taloushallinnon osiot"></div>'+
       '<div class="status" role="status" aria-live="polite"></div>'+
       '<div class="auth"></div><button class="secondary disconnect" hidden>Katkaise TEST-yhteys</button>'+
-      '<section class="offline"><h2></h2><p></p><p class="notice">Tuotantokirjanpito ei muutu eikä testitietoja näytetä tuotantolukuina.</p></section>'+
+      '<section class="offline"><h2></h2><p></p><div class="offline-cards"></div><p class="notice">Tuotantokirjanpito ei muutu eikä testitietoja näytetä tuotantolukuina.</p></section>'+
       '<div class="console" hidden></div>';
     shadow.append(style,main);
     const $=s=>main.querySelector(s),nav=$('.nav'),status=$('.status'),auth=$('.auth'),disconnect=$('.disconnect'),offline=$('.offline'),consoleEl=$('.console');
@@ -41,6 +47,14 @@
       const info=tabs.find(t=>t[0]===tab);
       offline.querySelector('h2').textContent=info[1];
       offline.querySelector('p').textContent=info[2];
+      const cards=offline.querySelector('.offline-cards');cards.replaceChildren();
+      for(const [label,description] of info[3]){
+        const card=doc.createElement('article');card.className='offline-card';
+        const title=doc.createElement('h3');title.textContent=label;
+        const text=doc.createElement('p');text.textContent=description;
+        const gate=doc.createElement('small');gate.textContent='🔒 TEST-yhteys vaaditaan';
+        card.append(title,text,gate);cards.append(card);
+      }
       if(controller)controller.showPanel(tab);
     }
     function clear(message){
