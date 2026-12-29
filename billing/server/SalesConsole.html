@@ -6,23 +6,26 @@
 <body><main><h1>Myyntilaskut</h1><p class="notice">Luo, tarkista ja vahvista lasku. PDF tallentuu yksityiseen Drive-arkistoon. Lähetä lasku itse vastaanottajalle.</p>
 <div id="message" role="status" aria-live="polite"></div><button id="recover" class="secondary">Tarkista kesken jäänyt toiminto</button>
 <section><h2>Asiakas</h2><label>Hae CRM-tiliä nimellä tai tunnuksella<input id="search" autocomplete="off"></label><button id="find">Hae</button><label>Valitse asiakas<select id="accounts"><option value="">Ei valittuna</option></select></label><div id="buyer" class="grid"><label>Nimi<input id="name"></label><label>Y-tunnus<input id="tax_id"></label><label>Osoite<input id="address"></label><label>Postinumero<input id="postal_code"></label><label>Kaupunki<input id="city"></label></div></section>
-<section><h2>Laskurivit</h2><p class="notice">Kotimaan laskutus, ALV 25,5 %. Hinnat verottomina.</p><div id="rows"></div><button id="add" class="secondary">Lisää rivi</button><div class="grid"><label>Palvelun alkupäivä<input id="service_from" type="date"></label><label>Palvelun loppupäivä (valinnainen)<input id="service_through" type="date"></label><label>Eräpäivä<input id="due_date" type="date"></label><label>Tilausviite (valinnainen)<input id="order_ref"></label></div><button id="create">Luo luonnos</button><button id="save" hidden>Tallenna luonnos</button><button id="preview" hidden>Esikatsele</button><button id="issue" hidden>Vahvista lasku</button><button id="archive" hidden>Arkistoi PDF</button><button id="reset" class="secondary">Uusi lasku</button><div id="summary"></div><p><a id="pdf" hidden target="_blank" rel="noopener">Avaa arkistoitu PDF Drivessä</a></p></section>
-<section><h2>Tallennetut laskut</h2><button id="refresh" class="secondary">Päivitä lista</button><button id="more" class="secondary" hidden>Lisää laskuja</button><div id="list"></div></section></main>
+<section><h2>Laskurivit</h2><p class="notice">Kotimaan laskutus, ALV 25,5 %. Hinnat verottomina.</p><div id="rows"></div><button id="add" class="secondary">Lisää rivi</button><div class="grid"><label>Palvelun alkupäivä<input id="service_from" type="date"></label><label>Palvelun loppupäivä (valinnainen)<input id="service_through" type="date"></label><label>Eräpäivä<input id="due_date" type="date"></label><label>Tilausviite (valinnainen)<input id="order_ref"></label></div><button id="create">Luo luonnos</button><button id="save" hidden>Tallenna luonnos</button><button id="preview" hidden>Esikatsele</button><button id="issue" hidden>Vahvista lasku</button><button id="archive" hidden>Arkistoi PDF</button><button id="credit" class="secondary" hidden>Luo hyvityslasku</button><button id="abandon" class="secondary" hidden>Hylkää luonnos</button><button id="reset" class="secondary">Uusi lasku</button><div id="summary"></div><p><a id="pdf" hidden target="_blank" rel="noopener">Avaa arkistoitu PDF Drivessä</a></p></section>
+<section id="creditForm" hidden><h2>Hyvityslaskun tiedot</h2><p id="creditOriginal"></p><p class="notice">Valitse hyvitettävä veroton summa riveittäin. Aiemmat vahvistetut tai vahvistettavana olevat hyvitykset pienentävät käytettävää määrää. Tarkistus tehdään uudelleen palvelimella.</p><div id="creditRows"></div><label>Hyvityksen syy<input id="creditReason" maxlength="500"></label><button id="createCredit">Luo hyvitysluonnos</button><button id="cancelCredit" class="secondary">Peruuta</button></section><section><h2>Tallennetut laskut</h2><button id="refresh" class="secondary">Päivitä lista</button><button id="more" class="secondary" hidden>Lisää laskuja</button><div id="list"></div></section></main>
 <?!= includeBillingClient_(); ?>
 <script>
 'use strict';
 const $=id=>document.getElementById(id),keys=['name','tax_id','address','postal_code','city'];
-let current=null,previewVersion=null,busy=false,cursor=null,unsaved=false;
+let current=null,previewVersion=null,busy=false,cursor=null,unsaved=false,creditPlan=null,creditSource=null;
 const money=x=>(x/100).toLocaleString('fi-FI',{style:'currency',currency:'EUR'});
 function tell(msg){$('message').textContent=msg;}
 async function call(method,params){const r=await billingClient.call(method,params);if(!r.ok)throw Error(r.error.message+' ('+r.error.code+')');return r.data;}
 function ui(){
   const state=current?.invoice?.state;
-  $('create').hidden=!!current;$('save').hidden=state!=='DRAFT';$('preview').hidden=state!=='DRAFT';
-  $('issue').hidden=state!=='ISSUING'&&(state!=='DRAFT'||previewVersion!==current?.version);$('issue').textContent=state==='ISSUING'?'Jatka keskeytynyttä vahvistusta':'Vahvista lasku';
+  const credit=current?.invoice?.kind==='CREDIT';
+  $('create').hidden=!!current;$('save').hidden=state!=='DRAFT'||credit;$('preview').hidden=state!=='DRAFT';
+  $('credit').hidden=state!=='ISSUED'||credit;$('abandon').hidden=state!=='DRAFT';
+  $('creditForm').hidden=!creditPlan;
+  $('issue').hidden=state!=='ISSUING'&&(state!=='DRAFT'||previewVersion!==current?.version);$('issue').textContent=state==='ISSUING'?'Jatka keskeytynyttä vahvistusta':credit?'Vahvista hyvityslasku':'Vahvista lasku';
   $('archive').hidden=state!=='ISSUED';$('accounts').disabled=!!current||busy;
   [...document.querySelectorAll('button')].forEach(b=>b.disabled=busy);
-  const readonly=!!current&&state!=='DRAFT';
+  const readonly=!!current&&(state!=='DRAFT'||credit);
   [...document.querySelectorAll('#buyer input,#rows input,#rows button,#service_from,#service_through,#due_date,#order_ref,#add')].forEach(el=>el.disabled=readonly||busy);
 }
 function job(fn){return async()=>{if(busy)return;busy=true;ui();tell('');try{await fn();}catch(e){tell(e.message||'Toiminto epäonnistui.');}finally{busy=false;ui();}};}
@@ -30,7 +33,7 @@ function showSummary(d){
   $('summary').replaceChildren();const a=document.createElement('p');a.className='amount';a.textContent='Yhteensä '+money(d.totals.gross_cents);
   const b=document.createElement('p');b.textContent='Veroton '+money(d.totals.net_cents)+' | ALV '+money(d.totals.vat_cents);
   const c=document.createElement('p');c.textContent=[d.invoice.invoice_number,d.invoice.state,d.invoice.reference?'Viite '+d.invoice.reference:'',d.invoice.issue_date?'Laskupäivä '+d.invoice.issue_date:''].filter(Boolean).join(' · ');
-  $('summary').append(a,b,c);
+  $('summary').append(a,b,c);if(d.invoice.kind==='CREDIT'&&creditSource){const p=document.createElement('p');p.textContent='Hyvitys laskuun '+creditSource.number+' · '+creditSource.reason;$('summary').append(p);}
 }
 function row(r={}){
   const box=document.createElement('div');box.className='line';
@@ -46,7 +49,9 @@ function rows(){return [...$('rows').children].map(el=>{
 });}
 function buyer(p){for(const k of keys)$(k).value=p?.[k]||'';}
 function fill(d){
-  current=d;previewVersion=null;unsaved=false;buyer(d.invoice.buyer_snapshot_json);$('accounts').replaceChildren(new Option(d.invoice.buyer_snapshot_json?.name||d.invoice.account_id,d.invoice.account_id));$('accounts').value=d.invoice.account_id;
+  const same=current?.invoice?.invoice_id===d.invoice.invoice_id;
+  if(!same)creditSource=null;
+  current=d;creditPlan=null;previewVersion=null;unsaved=false;buyer(d.invoice.buyer_snapshot_json);$('accounts').replaceChildren(new Option(d.invoice.buyer_snapshot_json?.name||d.invoice.account_id,d.invoice.account_id));$('accounts').value=d.invoice.account_id;
   $('rows').replaceChildren();d.rows.forEach(row);for(const k of ['service_from','service_through','due_date','order_ref'])$(k).value=d.invoice[k]||'';
   showSummary(d);$('pdf').hidden=true;$('pdf').removeAttribute('href');
   const ar=d.dispatches?.find(x=>x.archive_id);if(ar)showPdf(ar.archive_id);ui();
@@ -57,19 +62,87 @@ function patch(){return {buyer_snapshot_json:{...Object.fromEntries(keys.map(k=>
 async function refresh(append=false){
   const data=await call('invoices.list',{limit:30,cursor:append?cursor:null});
   if(!append)$('list').replaceChildren();
-  data.items.forEach(i=>{const b=document.createElement('button');b.className='secondary';b.textContent=[i.invoice_number||'Luonnos',i.account_name,i.state,money(i.gross_cents)].join(' · ');b.addEventListener('click',job(async()=>fill(await call('invoices.get',{invoice_id:i.invoice_id}))));$('list').append(b);});
+  data.items.forEach(i=>{const b=document.createElement('button');b.className='secondary';b.textContent=[i.kind==='CREDIT'?'Hyvityslasku':null,i.invoice_number||'Luonnos',i.account_name,i.state,money(i.gross_cents)].filter(Boolean).join(' · ');b.addEventListener('click',job(async()=>{if(unsaved&&!confirm('Hylätäänkö tallentamattomat muutokset?'))return;await openInvoice(i.invoice_id);}));$('list').append(b);});
   cursor=data.next_cursor;$('more').hidden=!cursor;
 }
-function reset(){current=null;previewVersion=null;unsaved=false;$('accounts').replaceChildren(new Option('Ei valittuna',''));buyer(null);$('rows').replaceChildren();row();for(const k of ['service_from','service_through','due_date','order_ref'])$(k).value='';$('summary').replaceChildren();$('pdf').hidden=true;$('pdf').removeAttribute('href');ui();}
+function reset(){creditPlan=null;creditSource=null;current=null;previewVersion=null;unsaved=false;$('accounts').replaceChildren(new Option('Ei valittuna',''));buyer(null);$('rows').replaceChildren();row();for(const k of ['service_from','service_through','due_date','order_ref'])$(k).value='';$('summary').replaceChildren();$('pdf').hidden=true;$('pdf').removeAttribute('href');ui();}
 try{billingClient.setTransport(billingClient.createGoogleScriptTransport(google.script.run));}
 catch(e){tell('Suojattu Google-yhteys puuttuu.');throw e;}
 $('find').onclick=job(async()=>{if(current)throw Error('Valitse ensin Uusi lasku.');const d=await call('accounts.search',{query:$('search').value.trim()});$('accounts').replaceChildren(new Option('Valitse asiakas',''),...d.items.map(a=>new Option(a.name+' · '+a.tax_id,a.account_id)));tell(d.items.length?'Valitse asiakas.':'Ei osumia.');});
 $('accounts').onchange=job(async()=>{if(!$('accounts').value){buyer(null);return;}const a=await call('accounts.get',{account_id:$('accounts').value});buyer({name:a.juridinen_yhtio||a.yritys_nimi,tax_id:a.y_tunnus,address:a.osoite,postal_code:a.postinumero,city:a.kaupunki});});
-$('add').onclick=()=>{row();dirty();};document.addEventListener('input',e=>{if(e.target.id!=='search')dirty();});
+$('add').onclick=()=>{row();dirty();};document.addEventListener('input',e=>{if(e.target.id!=='search'&&!$('creditForm').contains(e.target))dirty();});
 $('create').onclick=job(async()=>{const account=$('accounts').value;if(!account)throw Error('Valitse CRM-asiakas.');const saved=patch(),draft=await call('invoices.createDraft',{account_id:account,currency:'EUR',rows:rows()});fill(draft);buyer(saved.buyer_snapshot_json);for(const k of ['service_from','service_through','due_date','order_ref'])if(saved[k])$(k).value=saved[k];unsaved=true;tell('Luonnos luotu. Täydennä tiedot ja tallenna luonnos.');await refresh();});
 $('save').onclick=job(async()=>{fill(await call('invoices.updateDraft',{invoice_id:current.invoice.invoice_id,expected_version:current.version,patch:patch(),rows:rows()}));tell('Luonnos tallennettu.');});
 $('preview').onclick=job(async()=>{if(unsaved)throw Error('Tallenna muutokset ensin.');const p=await call('invoices.preview',{invoice_id:current.invoice.invoice_id,expected_version:current.version});fill(p.snapshot);if(p.validation?.length){tell(p.validation.map(x=>x.message).join('\n'));return;}previewVersion=current.version;tell('Tarkista tallennettu ostaja, laskurivit, päivämäärät ja summa ennen vahvistamista.');});
-$('issue').onclick=job(async()=>{const continuing=current.invoice.state==='ISSUING';if(!continuing&&previewVersion!==current.version)throw Error('Esikatsele ensin.');if(!confirm('Vahvistetaanko lasku '+money(current.totals.gross_cents)+'? Laskunumero varataan ja sisältö lukitaan.'))return;fill(await call('invoices.issue',{invoice_id:current.invoice.invoice_id,expected_version:continuing?current.version-1:current.version}));tell('Lasku vahvistettu. Arkistoi PDF ennen lähettämistä.');await refresh();});
+$('issue').onclick=job(async()=>{const continuing=current.invoice.state==='ISSUING';if(!continuing&&previewVersion!==current.version)throw Error('Esikatsele ensin.');if(!confirm('Vahvistetaanko '+(current.invoice.kind==='CREDIT'?'hyvityslasku ':'lasku ')+money(current.totals.gross_cents)+'? Laskunumero varataan ja sisältö lukitaan.'))return;fill(await call('invoices.issue',{invoice_id:current.invoice.invoice_id,expected_version:continuing?current.version-1:current.version}));tell('Lasku vahvistettu. Arkistoi PDF ennen lähettämistä.');await refresh();});
+// The server enforces original-row ceilings atomically again on create and issue.
+function creditRemaining(original,prior){
+  const active=prior.filter(x=>['ISSUED','ISSUING'].includes(x.invoice.state));
+  const fields=['net_cents','vat_cents','gross_cents'];
+  return original.rows.map(row=>{
+    const remaining={};for(const k of fields)remaining[k]=row[k]+active.flatMap(x=>x.rows).filter(r=>r.original_row_id===row.row_id).reduce((a,r)=>a+r[k],0);
+    // A one-unit amount may round VAT differently from the preceding credits.
+    // The safe upper bound never exceeds the remaining net, VAT or gross.
+    const vat=n=>Math.floor((n*row.vat_bps+5000)/10000);
+    let lo=0,hi=Math.min(1000000000,Math.max(0,remaining.net_cents));
+    while(lo<hi){const mid=Math.ceil((lo+hi)/2);if(vat(mid)<=remaining.vat_cents&&mid+vat(mid)<=remaining.gross_cents)lo=mid;else hi=mid-1;}
+    const uncredited=fields.every(k=>remaining[k]===row[k]);
+    return {row,remaining,max:uncredited?row.net_cents:lo,uncredited};
+  });
+}
+function creditPayload(plan,values){
+  const out=[];
+  for(let i=0;i<plan.length;i++){
+    const p=plan[i],v=values[i];
+    if(v===''||v==='0')continue;
+    if(!/^\d+(?:\.\d{1,2})?$/.test(v))throw Error('Tarkista hyvityksen veroton summa.');
+    const n=Math.round(Number(v)*100);
+    if(!Number.isSafeInteger(n)||n<0||n>p.max||n>1000000000&&!(p.uncredited&&n===p.row.net_cents))throw Error('Hyvitys ylittää jäljellä olevan summan.');
+    if(!n)continue;
+    const r=p.row;
+    if(p.uncredited&&n===r.net_cents)out.push({original_row_id:r.row_id,quantity_milli:r.quantity_milli,unit_net_cents:r.unit_net_cents,discount_bps:r.discount_bps||0});
+    else out.push({original_row_id:r.row_id,quantity_milli:1000,unit_net_cents:n,discount_bps:0});
+  }
+  if(!out.length)throw Error('Valitse vähintään yksi hyvitettävä summa.');
+  return out;
+}
+async function openInvoice(id){
+  const d=await call('invoices.get',{invoice_id:id});
+  if(d.invoice.kind==='CREDIT'){
+    const link=d.credit_links?.find(c=>c.credit_invoice_id===id);
+    const original=link?await call('invoices.get',{invoice_id:link.original_invoice_id}):null;
+    fill(d);if(original){creditSource={number:original.invoice.invoice_number,reason:link.reason};showSummary(d);}
+  }else fill(d);
+}
+$('credit').onclick=job(async()=>{
+  const original=await call('invoices.get',{invoice_id:current.invoice.invoice_id});
+  if(original.invoice.state!=='ISSUED'||original.invoice.kind!=='INVOICE')throw Error('Valitse vahvistettu alkuperäinen lasku.');
+  const prior=[];for(const link of original.credit_links||[]){if(link.original_invoice_id===original.invoice.invoice_id)prior.push(await call('invoices.get',{invoice_id:link.credit_invoice_id}));}
+  creditPlan={original,rows:creditRemaining(original,prior)};
+  $('creditOriginal').textContent='Alkuperäinen lasku '+original.invoice.invoice_number;
+  $('creditReason').value='';$('creditRows').replaceChildren();
+  for(const p of creditPlan.rows){const label=document.createElement('label'),input=document.createElement('input');label.textContent=p.row.description+' · jäljellä '+money(p.remaining.net_cents)+' + ALV '+money(p.remaining.vat_cents);input.type='number';input.min='0';input.max=(p.max/100).toFixed(2);input.step='0.01';input.value=input.max;input.dataset.creditAmount='true';label.append(input);$('creditRows').append(label);}
+  const rounded=creditPlan.rows.some(p=>!p.uncredited&&(p.max<p.remaining.net_cents||Math.floor((p.max*p.row.vat_bps+5000)/10000)!==p.remaining.vat_cents));
+  tell(rounded?'Aiemmista osahyvityksistä jää senttipyöristysero. Enimmäishyvitys on rajattu turvallisesti.':'Tarkista hyvitysrivit ja syy. Oletusarvo hyvittää jäljellä olevat summat.');
+});
+$('cancelCredit').onclick=()=>{creditPlan=null;ui();tell('');};
+$('createCredit').onclick=job(async()=>{
+  if(!creditPlan)throw Error('Valitse hyvityslaskun alkuperäinen lasku.');
+  const reason=$('creditReason').value.trim();if(!reason)throw Error('Anna hyvityksen syy.');
+  const rows=creditPayload(creditPlan.rows,[...$('creditRows').querySelectorAll('input')].map(e=>e.value));
+  if(!confirm('Luodaanko erillinen hyvitysluonnos? Alkuperäinen lasku säilyy muuttumattomana.'))return;
+  const number=creditPlan.original.invoice.invoice_number;
+  const d=await call('invoices.creditDraft',{original_invoice_id:creditPlan.original.invoice.invoice_id,reason,rows});
+  fill(d);creditSource={number,reason};showSummary(d);tell('Hyvitysluonnos luotu. Esikatsele ja vahvista erillisenä laskuna.');await refresh();
+});
+$('abandon').onclick=job(async()=>{
+  if(current?.invoice.state!=='DRAFT')throw Error('Vain luonnos voidaan hylätä.');
+  const reason=prompt('Hylkäyksen syy (luonnos säilyy historiassa, eikä numeroa varata):','Tarpeeton luonnos');
+  if(reason===null)return;
+  if(!reason.trim())throw Error('Anna hylkäyksen syy.');
+  if(!confirm('Hylätäänkö luonnos pysyvästi? Tätä ei voi perua.'))return;
+  fill(await call('invoices.abandonDraft',{invoice_id:current.invoice.invoice_id,expected_version:current.version,reason:reason.trim()}));tell('Luonnos hylätty. Historia säilyy.');await refresh();
+});
 $('archive').onclick=job(async()=>{const d=await call('pdf.archive',{invoice_id:current.invoice.invoice_id});showPdf(d.archive_id);tell('PDF arkistoitu. Voit avata ja lähettää sen itse.');});
 $('recover').onclick=job(async()=>{const r=await billingClient.reviewPending();tell('Palautustila: '+r.state+'. Päivitä lista ja tarkista viimeisin lasku ennen jatkamista.');await refresh();});
 $('reset').onclick=()=>{if(!current||confirm('Suljetaanko nykyinen lasku? Tallennetut laskut säilyvät.'))reset();};$('refresh').onclick=job(()=>refresh());$('more').onclick=job(()=>refresh(true));reset();$('refresh').click();
