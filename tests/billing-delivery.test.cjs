@@ -4,7 +4,7 @@ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),cryp
 const root=path.join(__dirname,'..');
 const files=['Schema.gs','Core.gs','Sheets.gs','Delivery.gs'].map(n=>fs.readFileSync(path.join(root,'billing/server',n),'utf8')).join('\n');
 const ctx=vm.createContext({});
-const api=vm.runInContext(files+'\n;({schema:BILLING_SCHEMA_,core:BillingCore_,validate:billingValidateTables_,cell:billingCell_,crm:billingCrmRead_,config:billingConfig_,delivery:BillingDelivery_})',ctx);
+const api=vm.runInContext(files+'\n;({schema:BILLING_SCHEMA_,core:BillingCore_,validate:billingValidateTables_,cell:billingCell_,crm:billingCrmRead_,config:billingConfig_,environment:billingEnvironment_,delivery:BillingDelivery_})',ctx);
 const clone=x=>JSON.parse(JSON.stringify(x));
 const account={spara_id:'ID99990001',yritys_nimi:'Synteettinen Asiakas Oy',y_tunnus:'TEST-ONLY',osoite:'Testikatu 1',postinumero:'00000',kaupunki:'Testikaupunki'};
 const seller={name:'Synteettinen Myyjä Oy',tax_id:'TEST-ONLY',address:'Testikatu 2',postal_code:'00000',city:'Testikaupunki',country:'FI'};
@@ -76,7 +76,7 @@ test('isolated PROD owner can issue and archive payment PDF, but never send or a
  set('seller',{...seller,tax_id:'1234567-1',vat_id:'FI12345671',iban:fakeIban,bic:'TESTFIHH'});
  s.a.y_tunnus='7654321-2';
  assert.equal(s.rpc('invoices.list',{}).error.code,'CONFIG_MISMATCH');
- s.e.mode='PROD';s.e.owner='other@example.invalid';
+ s.e.mode='PROD';s.e.earliestIssueDate='2027-01-01';s.e.owner='other@example.invalid';
  assert.equal(s.rpc('invoices.list',{}).error.code,'FORBIDDEN');
  s.e.owner=s.e.actor;
  assert.equal(s.rpc('payments.import',{}).error.code,'NOT_READY');
@@ -109,4 +109,45 @@ test('incomplete production configuration is rejected before touching any sheet'
  ctx.PropertiesService={getScriptProperties:()=>({getProperties:()=>({BILLING_ENVIRONMENT:'PROD',BILLING_DELIVERY_ENABLED:'false',BILLING_PROD_MANUAL_ENABLED:'true'})})};
  ctx.Sheets={Spreadsheets:{get:()=>{throw Error('must not read')}}};
  assert.throws(()=>api.config(),/varmennettu testiketju/);
+});
+
+test('PROD earliest issue date is fail-closed and uses Helsinki day only for fresh reservation',()=>{
+ const s=setup();
+ const set=(key,v)=>{const a=s.tables.Settings.find(x=>x.key===key);if(a)a.value_json=v;else s.tables.Settings.push({key,value_json:v,version:1});};
+ set('environment','PROD');set('manual_pdf_enabled',true);set('next_invoice_number',123456);set('invoice_prefix','SP-');
+ const bban='00000000000000',check=String(98-Number(BigInt(bban+'151800')%97n)).padStart(2,'0');
+ set('seller',{...seller,tax_id:'1234567-1',vat_id:'FI12345671',iban:'FI'+check+bban,bic:'TESTFIHH'});
+ s.a.y_tunnus='7654321-2';s.e.mode='PROD';s.e.owner=s.e.actor;
+ const start='2027-01-01';
+ // Inject deterministic time into the actual Sheets runtime's Helsinki clock.
+ let clock='2026-12-31T21:59:00Z';
+ const savedDate=ctx.Date,savedUtilities=ctx.Utilities;
+ ctx.Date=class extends Date{constructor(...a){super(...(a.length?a:[clock]));}};
+ ctx.Utilities={formatDate:(d,zone,format)=>{assert.equal(zone,'Europe/Helsinki');assert.equal(format,'yyyy-MM-dd');return new Intl.DateTimeFormat('sv-SE',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).format(d);}};
+ try{
+   const runtime=api.environment({mode:'PROD',owner:s.e.actor,earliestIssueDate:start},s.e.actor);
+   assert.equal(runtime.earliestIssueDate,start);
+   s.e.today=runtime.today;s.e.now=runtime.now;
+   assert.equal(s.e.today(),'2026-12-31');
+   const d=s.draft(),id=d.invoice.invoice_id,params={invoice_id:id,expected_version:d.version};
+   assert.equal(s.ok('invoices.preview',params).validation.length,0);
+   assert.equal(s.rpc('invoices.issue',params).error.code,'CONFIG_MISMATCH');
+   s.e.earliestIssueDate='2027-02-31';assert.equal(s.rpc('invoices.issue',params).error.code,'CONFIG_MISMATCH');
+   s.e.earliestIssueDate=runtime.earliestIssueDate;
+   assert.equal(s.rpc('invoices.issue',params).error.code,'NOT_READY');
+   assert.equal(s.tables.Settings.find(x=>x.key==='next_invoice_number').value_json,123456);
+   assert.equal(s.tables.Invoices.find(i=>i.invoice_id===id).state,'DRAFT');
+   assert.equal(s.tables.Operations.filter(o=>o.method==='invoices.issue').length,0);
+   const other=s.draft();assert.equal(s.ok('invoices.abandonDraft',{invoice_id:other.invoice.invoice_id,expected_version:other.version,reason:'Synthetic'}).invoice.state,'ABANDONED');
+   clock='2026-12-31T22:00:00Z';assert.equal(s.e.today(),start);
+   const req=crypto.randomUUID();s.fail(1,true);
+   assert.equal(s.rpc('invoices.issue',params,req).error.code,'UNKNOWN_OUTCOME');
+   const reserved=s.tables.Invoices.find(i=>i.invoice_id===id);assert.equal(reserved.state,'ISSUING');assert.equal(reserved.issue_date,start);
+   assert.equal(reserved.invoice_number,'SP-123456');
+   // Retry the same reserved operation despite a changed cutover and later Helsinki day.
+   s.e.earliestIssueDate='2027-02-01';clock='2027-01-01T22:00:00Z';
+   const issued=s.ok('invoices.issue',params,req);
+   assert.equal(issued.invoice.state,'ISSUED');assert.equal(issued.invoice.invoice_number,reserved.invoice_number);assert.equal(issued.invoice.issue_date,start);
+   assert.equal(s.tables.Settings.find(x=>x.key==='next_invoice_number').value_json,123457);
+ }finally{if(savedDate===undefined)delete ctx.Date;else ctx.Date=savedDate;if(savedUtilities===undefined)delete ctx.Utilities;else ctx.Utilities=savedUtilities;}
 });

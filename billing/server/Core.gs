@@ -445,6 +445,10 @@ const BillingCore_ = (() => {
     if(m==='invoices.setDispute'){version(i,['ISSUED']);require(['DISPUTED','RESOLVED'].includes(p.dispute_state));string(p.reason);i.dispute_state=p.dispute_state;i.version++;i.updated_at=now;save('Invoices',i);audit(i,'DISPUTE',i.version-1,i.version,p.dispute_state);return commit(i.invoice_id,result(i));}
     if(m==='invoices.issue'){
       if(!old){
+        if(prod){
+          let start;try{start=date(e.earliestIssueDate);}catch(_){err('CONFIG_MISMATCH','Tuotannon ensimmäinen sallittu laskupäivä on määriteltävä');}
+          if(day<start)err('NOT_READY','Vahvistaminen sallitaan aikaisintaan '+start+' (Suomen aika)');
+        }
         version(i);validate();
         const seq=integer(settings('next_invoice_number'),100,prod?999999999999999:999999999), prefix=string(settings('invoice_prefix'),20);
         require(prod?/^SP-[A-Z0-9]{0,8}$/.test(prefix):prefix.startsWith('TEST-'),'Laskunumerosarja ei täsmää ympäristöön');
