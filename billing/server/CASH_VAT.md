@@ -135,3 +135,49 @@ viranomaisilmoitusta.
    täsmäytys ja omistajan käyttöönotto. Vasta tässä vaiheessa voidaan
    harkita CASH-kirjausportin avaamista. Ei veroilmoituksen automaattista
    lähettämistä tai maksua.
+
+## Persisted TEST accounting, separate gate
+Include `CashVatJournal.gs` alongside `CashVat.gs` in the Apps Script source bundle.
+The owner can explicitly arm `BILLING_TEST_CASH_VAT_SETUP_ENABLED=true`
+and invoke `setupBillingCashVatTest()` once in the isolated TEST project. It
+adds only `CashVatEntries`, disarms on completion/failure, and preserves all
+existing tables, numbering and history. No equivalent PROD migration exists.
+
+With existing TEST cash preview policy, also set private synthetic
+`journal_test_enabled:true`, `journal_chart_verified:true`,
+`journal_chart_id`, `journal_accounts` (distinct codes for receivables,
+sales_income, deferred_output_vat, output_vat, bank_clearing),
+`journal_chart_accounts:[{code,active:true}]` and
+`journal_periods:[{period_id:"YYYY-MM",status:"OPEN"|"LOCKED"}]`.
+Use synthetic codes only; no default or actual company chart. Owner and
+accountant grants, source date equality, explicit open monthly period and
+source-derived booking/credit dates are required. The flag
+`cash_event_posting_test_only` is never true in PROD.
+
+`accounting.cashVatEventProposals` takes `{invoice_id,as_of?}`, returns
+chronological accrual and event proposals with `status`, `review_required`,
+`can_approve`, source key, fingerprint and balanced lines. Approve only the
+next proposal via `accounting.approveCashVatEvent` with the same invoice and
+as-of plus `source_key,fingerprint,confirm_post:true,review_reason`.
+Source hashes and approved prefix must remain identical; a backdated insert,
+changed source, changed chart or reordered event requires reconciliation and
+cannot rewrite posted records. Exact request replay and duplicate source
+approval never create a second journal. The TEST table and audit receipt are
+committed atomically under the existing lock.
+
+`accounting.cashVatTestJournal` reads approved entries and reconciles output
+and deferred VAT with the last approved state, summarizes signed posted VAT
+by month, net sales, AR and clearing; it is **not** an official VAT return.
+The payment allocation uses a clearing account, not the bank itself: an
+independent persisted bank-event journal must debit the actual bank and
+credit clearing only once per bank event, with multi-allocation matching.
+Paid credit creates a negative AR balance in this restricted TEST slice;
+refund evidence and liability reconciliation are still required. Backstop
+dates are derived from performance; cross-year eligibility still requires
+review. Credit loss/recovery/refund, prior-reported cutover, purchase receipts
+and deductions, bank reconciliation, statutory threshold monitoring and
+cross-year verified policy are unresolved production gates. No actual
+production cash posting, tax filing or bank payment is enabled.
+
+Cross-year TEST approvals additionally require the reviewed year in private
+`journal_cross_year_reviewed:["YYYY"]`; this is not a production eligibility election.
