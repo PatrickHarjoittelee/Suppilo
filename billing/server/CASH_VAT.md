@@ -209,3 +209,47 @@ Booking/value date discrepancies and unmapped bank accounts fail closed.
 A negative bank event currently supports exact prior incoming-payment reversal
 only, not a supplier payment or customer refund. Purchase-side payment evidence,
 refunds and real bank reconciliation remain separate production gates.
+
+## TEST exception evidence and cutover register
+Include new `CashVatExceptions.gs` in the bundle. As TEST owner, arm
+`BILLING_TEST_CASH_EXCEPTION_SETUP_ENABLED=true`, invoke
+`setupBillingCashVatExceptionTest()` once; migration preserves all other
+tables and disarms. Set private policy `journal_exception_test_enabled:true`,
+a verified separate synthetic `journal_bad_debt_expense_account` and the
+per-external-account `journal_bank_accounts` mapping. The server exposes
+`cash_exception_review_test_only:true` only with the owner, TEST ledger gate
+and evidence table.
+
+`accounting.recordCashVatException {invoice_id,evidence,confirm_review:true,review_reason}`
+records immutable reviewed evidence, not a posted journal. Common evidence:
+`{kind,date,document_ref:"SYNTHETIC-...",document_hash:"<64 lowercase hex>"}`.
+The digest is of a *synthetic* supporting document supplied by the test
+operator: this is not yet a real receipt/document verification integration.
+The ID/digest, source invoice hash, evidence payload, recorder/timestamp and
+review reason are fingerprinted. Duplicate exact evidence is idempotent;
+changed content, duplicate bank ID, ambiguous dates, altered approved prefix,
+future events, or missing source fail closed.
+
+* `BAD_DEBT`: gross_cents, vat_cents and optional exact pending/due allocation.
+  Before recognition write off deferred VAT (no negative output VAT); after
+  recognition reverse only previously reported VAT. Debit verified bad-debt
+  expense for net, credit AR gross.
+* `RECOVERY`: gross_cents, related_event_id (`exception:<loss evidence ID>`),
+  source:`SYNTHETIC`, external_account_key, external_transaction_id and
+  value_date matching date. The recovery recognizes its share of VAT and
+  reverses net bad-debt expense; bank debit is booked once from this separate
+  synthetic bank proof, not a sales allocation.
+* `REFUND`: same bank fields, related_event_id=`credit:<issued credit ID>`.
+  Credit bank and debit customer negative AR, no second VAT adjustment.
+  Refund-liability presentation and real proof import remain production work.
+* `CUTOVER`: date=transition date, prior_period, reported_gross_cents,
+  reported_vat_cents, open_gross_cents. Supports only a fully open original
+  invoice with all VAT previously reported, no prior payments/credits.
+  Later cash receipt does not re-recognize that VAT. The register feeds a
+  read-only projection; no opening-balance journal or duplicate accrual is
+  created. Partial legacy opening and actual opening balances remain blocked.
+
+Use `accounting.cashVatExceptionEvidence {invoice_id}` to read reviewed rows.
+Existing cash sales event proposals/approvals provide the independent ledger
+approval. All effects remain POSTED_TEST, monthly VAT excludes non-VAT refunds,
+and production remains disabled.
