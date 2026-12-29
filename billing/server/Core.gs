@@ -39,6 +39,7 @@ const BillingCore_ = (() => {
     'accounting.journalConfig':['accountant'],'accounting.journalList':['accountant'],'accounting.salesJournalSummary':['accountant'],
     'accounting.cashVatPreview':['accountant'],'accounting.cashVatInvoicePreview':['accountant'],
     'accounting.cashVatEventProposals':['accountant'],'accounting.approveCashVatEvent':['accountant'],'accounting.cashVatTestJournal':['accountant'],
+    'accounting.cashVatPurchaseList':['accountant'],'accounting.recordCashVatPurchase':['accountant'],'accounting.recordCashVatPurchasePayment':['accountant'],'accounting.recordCashVatPurchaseCredit':['accountant'],'accounting.cashVatPurchaseProposals':['accountant'],'accounting.approveCashVatPurchaseEvent':['accountant'],'accounting.cashVatPurchaseJournal':['accountant'],
     'accounting.cashVatBankProposal':['accountant'],'accounting.approveCashVatBank':['accountant'],'accounting.cashVatBankReconciliation':['accountant'],
     'accounting.recordCashVatException':['accountant'],'accounting.cashVatExceptionEvidence':['accountant'],
     'invoices.list':['viewer','editor','approver','accountant'],'invoices.get':['viewer','editor','approver','accountant'],
@@ -79,7 +80,7 @@ const BillingCore_ = (() => {
       if(method.startsWith('invoices.')||['accounting.salesProposal','accounting.approveSalesProposal','accounting.cashVatInvoicePreview','accounting.cashVatEventProposals','accounting.approveCashVatEvent','accounting.cashVatTestJournal','accounting.recordCashVatException','accounting.cashVatExceptionEvidence'].includes(method))return must('Invoices',params.invoice_id).account_id;
       return null;
     };
-    const opAccess=op=>{if(prod&&['accounting.approveCashVatEvent','accounting.approveCashVatBank','accounting.recordCashVatException'].includes(op.method))err('NOT_READY','Vain TEST');if(op.actor_id!==actor)err('FORBIDDEN','Ei operaation oikeutta');const dispatch=get('Dispatches',op.entity_id);const inv=get('Invoices',dispatch?.invoice_id||op.entity_id);const contract=get('Contracts',op.entity_id);permit(op.method,/^(payments|exports)\./.test(op.method)?null:(inv?.account_id??contract?.account_id??null));};
+    const opAccess=op=>{if(prod&&['accounting.approveCashVatEvent','accounting.approveCashVatBank','accounting.recordCashVatException','accounting.recordCashVatPurchase','accounting.recordCashVatPurchasePayment','accounting.recordCashVatPurchaseCredit','accounting.approveCashVatPurchaseEvent'].includes(op.method))err('NOT_READY','Vain TEST');if(op.actor_id!==actor)err('FORBIDDEN','Ei operaation oikeutta');const dispatch=get('Dispatches',op.entity_id);const inv=get('Invoices',dispatch?.invoice_id||op.entity_id);const contract=get('Contracts',op.entity_id);permit(op.method,/^(payments|exports)\./.test(op.method)?null:(inv?.account_id??contract?.account_id??null));};
     if(m==='operations.get'){const op=must('Operations',p.request_id);opAccess(op);return {request_id:op.request_id,state:op.state, result:op.state==='COMMITTED'?op.result_json:null};}
     if(m==='operations.cancelUnseen'){
       // An explicit cancellation is serialized with the original operation.
@@ -87,8 +88,9 @@ const BillingCore_ = (() => {
       const target=string(p.request_id,36),method=string(p.method,80);
       require(target!==id&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(target)&&p.confirm_cancel_unseen===true);
       require(['products.save','invoices.createDraft','invoices.updateDraft','invoices.issue','invoices.creditDraft','invoices.abandonDraft','invoices.setDispute',
-        'pdf.archive','dispatches.send','contracts.save','subscriptions.generateDue','payments.import','payments.allocate','exports.create','accounting.approveSalesProposal','accounting.approveCashVatEvent','accounting.approveCashVatBank','accounting.recordCashVatException'].includes(method));
-      if(prod&&['accounting.approveCashVatEvent','accounting.approveCashVatBank','accounting.recordCashVatException'].includes(method))err('NOT_READY','Vain TEST');
+        'pdf.archive','dispatches.send','contracts.save','subscriptions.generateDue','payments.import','payments.allocate','exports.create','accounting.approveSalesProposal','accounting.approveCashVatEvent','accounting.approveCashVatBank','accounting.recordCashVatException','accounting.recordCashVatPurchase','accounting.recordCashVatPurchasePayment','accounting.recordCashVatPurchaseCredit','accounting.approveCashVatPurchaseEvent'].includes(method));
+      if(prod&&['accounting.approveCashVatEvent','accounting.approveCashVatBank','accounting.recordCashVatException','accounting.recordCashVatPurchase','accounting.recordCashVatPurchasePayment','accounting.recordCashVatPurchaseCredit','accounting.approveCashVatPurchaseEvent'].includes(method))err('NOT_READY','Vain TEST');
+      if(['accounting.recordCashVatPurchase','accounting.recordCashVatPurchasePayment','accounting.recordCashVatPurchaseCredit','accounting.approveCashVatPurchaseEvent'].includes(method)&&actor!==e.owner)err('FORBIDDEN','Vain omistajan TEST-osto');
       permit(method,null); // initial private TEST owner, not a bypass for scoped users
       const prior=get('Operations',target);
       if(prior){opAccess(prior);if(prior.method!==method)err('CONFLICT','Operaation metodi ei täsmää');return {request_id:target,state:prior.state};}
@@ -432,7 +434,7 @@ const BillingCore_ = (() => {
     if(m==='accounting.journalConfig'){
       require(Object.keys(p).length===0);
       if(cashSelected())return {enabled:false,basis:'CASH',chart_id:null,fiscal_year_id:null,periods:[],vat_period_mode:'MONTHLY',vat_periods:[],
-        cash_activation_ready:false,cash_preview_test_only:cashPreviewEnabled(),cash_event_posting_test_only:cashPostingEnabled(),cash_bank_posting_test_only:cashBankEnabled(),cash_exception_review_test_only:cashExceptionEnabled(),cash_eligibility:cashEligibilityStatus(),
+        cash_activation_ready:false,cash_preview_test_only:cashPreviewEnabled(),cash_event_posting_test_only:cashPostingEnabled(),cash_bank_posting_test_only:cashBankEnabled(),cash_exception_review_test_only:cashExceptionEnabled(),cash_purchase_test_only:typeof BillingCashVatPurchases_!=='undefined'&&BillingCashVatPurchases_.enabled(t,e.mode,e.owner,actor),cash_eligibility:cashEligibilityStatus(),
         activation_blockers:['AP_PAYMENT_FLOW','BANK_ALLOCATION_FLOW','CUTOVER_REGISTER','ELIGIBILITY_VERIFICATION']};
       if(settings('accounting_sales_v1')?.enabled!==true||settings('accounting_sales_v1')?.mapping_verified!==true)return {enabled:false,basis:null,cash_activation_ready:false,cash_preview_test_only:false,chart_id:null,fiscal_year_id:null,periods:[],vat_period_mode:'MONTHLY',vat_periods:[]};
       const c=journalConfig();

@@ -79,7 +79,7 @@ function setup(){
     DriveApp:{Access:{PRIVATE:'PRIVATE'},getFolderById:id=>{if(id==='SYNTHETIC-PROD-ARCHIVE')return {...privateObject,getName:()=> 'SUPPILO BILLING ARCHIVE PROD'};assert.equal(id,'TEST-ARCHIVE');return mockFolder;},getFileById:id=>{assert.equal(id,'BILL-PROD-SYNTHETIC');return privateObject;}},
     GmailApp:{sendEmail:()=>assert.fail('no real mail')},MailApp:{sendEmail:()=>assert.fail('no real mail')}
   });
-  const api=vm.runInContext(script+'\n;({rpc:billingRpc,setup:setupBillingTest_,read:billingReadTables_,smoke:runBillingSmokeTest_,manualSmoke:runBillingSmokeTest,journalSetup:setupBillingJournalTest,cashVatSetup:setupBillingCashVatTest,cashBankSetup:setupBillingCashVatBankTest,cashExceptionSetup:setupBillingCashVatExceptionTest,journalSmoke:runBillingJournalSmokeTest,journalRecovery:recoverBillingJournalSmokeTest,journalProductionSetup:setupBillingJournalProduction})',context);
+  const api=vm.runInContext(script+'\n;({rpc:billingRpc,setup:setupBillingTest_,read:billingReadTables_,smoke:runBillingSmokeTest_,manualSmoke:runBillingSmokeTest,journalSetup:setupBillingJournalTest,cashVatSetup:setupBillingCashVatTest,cashBankSetup:setupBillingCashVatBankTest,cashPurchaseSetup:setupBillingCashVatPurchasesTest,cashExceptionSetup:setupBillingCashVatExceptionTest,journalSmoke:runBillingJournalSmokeTest,journalRecovery:recoverBillingJournalSmokeTest,journalProductionSetup:setupBillingJournalProduction})',context);
   function rpc(method,params,request_id=crypto.randomUUID()){return clone(api.rpc({method,params,request_id,api_version:1}));}
   function ok(...args){const r=rpc(...args);assert.equal(r.ok,true,JSON.stringify(r));return r.data;}
   function tables(){return clone(api.read('BILL-TEST',metadata('BILL-TEST').sheets.map(s=>s.properties)));}
@@ -711,4 +711,87 @@ test('#232 reviewed TEST write-off, recovery, refund and prior-reported cutover 
  q=propsFor(late.invoice_id).at(-1);assert.equal(q.recognized_vat_delta_cents,1020);approve(q);
  assert.deepEqual(journal(late).periods.map(x=>x.output_vat_cents),[0,2550,-2550,1020]);
  assert.ok(s.mutations.every(id=>id==='BILL-TEST'));assert.ok(!s.reads.includes('PROD-NEVER-OPEN'));
+});
+
+test('#232 owner-only TEST purchase evidence, partial payments, reversals, credits and monthly posted deductible VAT',()=>{
+ const s=setup();s.api.setup();
+ const put=(key,v)=>{const rows=s.books.get('BILL-TEST').sheets.find(x=>x.title==='Settings').rows,old=rows.find(x=>x[0]===key);if(old)old[1]=JSON.stringify(v);else rows.push([key,JSON.stringify(v),1,'2027-01-31T10:00:00Z',owner]);};
+ const roles=['expense','payables','deferred_input_vat','deductible_input_vat'],purchase_accounts=Object.fromEntries(roles.map(r=>[r,'TEST-'+r]));
+ const policy={basis:'CASH',preview_enabled:true,eligibility_verified:true,consistent_sales_and_purchases:true,statutory_calendar_turnover_cents:10000000,eligibility_year:'2027',transition_date:'2027-01-01',
+   purchase_journal_test_enabled:true,journal_chart_verified:true,journal_chart_id:'SYNTHETIC-AP-CHART',purchase_accounts,
+   journal_chart_accounts:[...Object.values(purchase_accounts),'TEST-AP-BANK'].map(code=>({code})),journal_bank_accounts:{'SYNTHETIC-AP-ACCOUNT':'TEST-AP-BANK'},
+   journal_periods:['2027-01','2027-02','2027-03'].map(period_id=>({period_id,status:'OPEN'}))};
+ put('accounting_sales_v1',{basis:'CASH'});put('accounting_cash_policy_v1',policy);
+ assert.equal(s.ok('accounting.journalConfig',{}).cash_purchase_test_only,false);
+ assert.equal(s.rpc('accounting.cashVatPurchaseList',{}).error.code,'NOT_READY');
+ assert.throws(()=>s.api.cashPurchaseSetup(),/omistajan/);
+ s.props.BILLING_TEST_CASH_PURCHASE_SETUP_ENABLED='true';s.api.cashPurchaseSetup();assert.equal(s.props.BILLING_TEST_CASH_PURCHASE_SETUP_ENABLED,'false');
+ const prior=s.snapshot();s.props.BILLING_TEST_CASH_PURCHASE_SETUP_ENABLED='true';s.api.cashPurchaseSetup();assert.deepEqual(s.snapshot(),prior);
+ assert.equal(s.ok('accounting.journalConfig',{}).cash_purchase_test_only,true);
+ const evidence=x=>({evidence_id:'SYNTHETIC-'+x,evidence_sha256:crypto.createHash('sha256').update('synthetic-'+x).digest('hex')});
+ const source={document_kind:'INVOICE',supplier_key:'SYNTHETIC-SUPPLIER',document_number:'SYNTHETIC-DOC1',...evidence('DOC1'),invoice_date:day,performance_date:day,gross_cents:12550,vat_cents:2550,currency:'EUR',domestic:true,ordinary:true,fully_deductible:true,tax_code:'FI_STANDARD',vat_bps:2550};
+ const reviewed={confirm_review:true,review_reason:'Synthetic owner reviewed'};
+ const record=source=>s.ok('accounting.recordCashVatPurchase',{source,...reviewed});
+ assert.equal(s.rpc('accounting.recordCashVatPurchase',{source}).ok,false);
+ assert.equal(s.rpc('accounting.recordCashVatPurchase',{source:{...source,fully_deductible:false},...reviewed}).ok,false);
+ const req=crypto.randomUUID(),created=s.ok('accounting.recordCashVatPurchase',{source,...reviewed},req),purchase_id=created.purchase.purchase_id;
+ assert.equal(created.duplicate,false);assert.deepEqual(s.ok('accounting.recordCashVatPurchase',{source,...reviewed},req),created);
+ assert.equal(record(source).duplicate,true);assert.equal(s.tables().CashVatPurchases.length,1);
+ assert.equal(s.rpc('accounting.recordCashVatPurchase',{source:{...source,gross_cents:25100,vat_cents:5100},...reviewed}).error.code,'CONFLICT');
+ assert.equal(s.rpc('accounting.recordCashVatPurchase',{source:{...source,document_number:'SYNTHETIC-REUSE'},...reviewed}).ok,false);
+ const receipt=record({...source,document_kind:'RECEIPT',document_number:'SYNTHETIC-DOC2',...evidence('DOC2')}).purchase;
+ assert.equal(s.ok('accounting.cashVatPurchaseList',{}).purchases.length,2);
+ const query={purchase_id},props=()=>s.ok('accounting.cashVatPurchaseProposals',query).proposals,journal=()=>s.ok('accounting.cashVatPurchaseJournal',query);
+ const input=q=>({...query,source_key:q.source_key,fingerprint:q.fingerprint,confirm_post:true,review_reason:'Synthetic posting review'});
+ const approve=(q,rid)=>s.ok('accounting.approveCashVatPurchaseEvent',input(q),rid);
+ assert.equal(props()[0].can_approve,true);assert.equal(props()[0].entry_type,'ACCRUAL');approve(props()[0]);
+ assert.equal(journal().deferred_input_vat_cents,2550);assert.equal(journal().deductible_input_vat_cents,0);assert.equal(journal().payables_net_credit_cents,12550);
+ s.day('2027-02-01');
+ const pay=(id,amount,dt,extra={})=>({source:'SYNTHETIC',external_account_key:'SYNTHETIC-AP-ACCOUNT',external_transaction_id:'SYNTHETIC-'+id,amount_cents:amount,booking_date:dt,value_date:dt,reference:'SYNTHETIC-REF',...evidence(id),...extra});
+ const payment=(x,pid=purchase_id)=>s.ok('accounting.recordCashVatPurchasePayment',{purchase_id:pid,payment:x,...reviewed});
+ const p1=pay('BANK1',5020,'2027-02-01'),paid=payment(p1);
+ assert.equal(payment(p1).duplicate,true);assert.equal(s.tables().CashVatPurchaseEvents.length,1);
+ assert.equal(s.rpc('payments.import',{source:'SYNTHETIC',batch_id:'SYNTHETIC-AP-COLLISION',transactions:[{external_account_key:p1.external_account_key,external_transaction_id:p1.external_transaction_id,amount_cents:5020,booking_date:p1.booking_date,reference:'1000'}]}).ok,false);
+ assert.equal(s.rpc('accounting.recordCashVatPurchasePayment',{purchase_id:receipt.purchase_id,payment:p1,...reviewed}).error.code,'CONFLICT');
+ assert.equal(s.rpc('accounting.recordCashVatPurchasePayment',{purchase_id,payment:{...p1,amount_cents:4000},...reviewed}).error.code,'CONFLICT');
+ let q=props()[1];assert.equal(q.entry_type,'PAYMENT');assert.equal(q.recognized_vat_delta_cents,1020);
+ const old=s.ok('accounting.cashVatPurchaseJournal',query);policy.journal_periods[1].status='LOCKED';put('accounting_cash_policy_v1',policy);assert.equal(props()[1].can_approve,false);assert.equal(s.rpc('accounting.approveCashVatPurchaseEvent',input(q)).ok,false);assert.deepEqual(journal(),old);
+ policy.journal_periods[1].status='OPEN';put('accounting_cash_policy_v1',policy);
+ const uncertain=crypto.randomUUID();s.fail(1,true);assert.equal(s.rpc('accounting.approveCashVatPurchaseEvent',input(q),uncertain).error.code,'UNKNOWN_OUTCOME');assert.equal(approve(q,uncertain).duplicate,false);assert.equal(approve(q).duplicate,true);
+ assert.equal(s.ok('operations.get',{request_id:uncertain}).state,'COMMITTED');assert.equal(journal().deductible_input_vat_cents,1020);assert.equal(journal().deferred_input_vat_cents,1530);assert.equal(journal().payables_net_credit_cents,7530);
+ s.day('2027-02-02');
+ assert.equal(s.rpc('accounting.recordCashVatPurchasePayment',{purchase_id,payment:pay('WRONG-REV',-5000,'2027-02-02',{reverses_payment_id:paid.event.event_id}),...reviewed}).ok,false);
+ payment(pay('REV1',-5020,'2027-02-02',{reverses_payment_id:paid.event.event_id}));q=props()[2];assert.equal(q.entry_type,'REVERSAL');assert.equal(q.recognized_vat_delta_cents,-1020);approve(q);
+ assert.equal(journal().deductible_input_vat_cents,0);assert.equal(journal().payables_net_credit_cents,12550);
+ s.day('2027-03-01');payment(pay('BANK2',5020,'2027-03-01'));approve(props()[3]);
+ const credit=(id,g,v,allocation=null)=>({document_number:'SYNTHETIC-'+id,...evidence(id),issue_date:'2027-03-01',gross_cents:g,vat_cents:v,allocation});
+ const postCredit=x=>s.ok('accounting.recordCashVatPurchaseCredit',{purchase_id,credit:x,...reviewed});
+ assert.equal(s.rpc('accounting.recordCashVatPurchaseCredit',{purchase_id,credit:credit('AMBIGUOUS',7530,1530),...reviewed}).ok,false);
+ postCredit(credit('CREDIT1',7530,1530,{pending:{gross_cents:7530,vat_cents:1530}}));approve(props()[4]);
+ assert.equal(journal().deferred_input_vat_cents,0);assert.equal(journal().deductible_input_vat_cents,1020);
+ const refundCredit=postCredit(credit('CREDIT2',5020,1020));approve(props()[5]);
+ assert.equal(journal().payables_net_credit_cents,-5020);assert.equal(journal().deductible_input_vat_cents,0);
+ payment(pay('REFUND1',-5020,'2027-03-01',{refunds_credit_id:refundCredit.event.event_id}));approve(props()[6]);
+ const result=journal();assert.equal(result.expense_net_debit_cents,0);assert.equal(result.payables_net_credit_cents,0);assert.equal(result.bank_net_debit_cents,0);assert.equal(result.deductible_input_vat_cents,0);assert.equal(result.deferred_input_vat_cents,0);
+ assert.deepEqual(result.periods.map(x=>[x.period_id,x.deductible_input_vat_cents]),[['2027-01',0],['2027-02',0],['2027-03',0]]);
+ assert.equal(result.official_vat_return,false);assert.equal(result.entries.length,7);
+ // Existing bank source cannot be reused for a separate purchase.
+ const existing={external_account_key:'SYNTHETIC-AP-ACCOUNT',external_transaction_id:'SYNTHETIC-EXISTING',amount_cents:100,booking_date:'2027-03-01',reference:'1000'};
+ s.ok('payments.import',{source:'SYNTHETIC',batch_id:'SYNTHETIC-AP-BANK-EXISTING',transactions:[existing]});
+ assert.equal(s.rpc('accounting.recordCashVatPurchasePayment',{purchase_id:receipt.purchase_id,payment:pay('EXISTING',100,'2027-03-01'),...reviewed}).ok,false);
+ // Non-owner cannot read or post; all actual adapter writes remain isolated.
+ s.actor(viewer);assert.equal(s.rpc('accounting.cashVatPurchaseList',{}).ok,false);s.actor(owner);
+ assert.ok(s.mutations.every(id=>id==='BILL-TEST'));assert.ok(!s.reads.includes('PROD-NEVER-OPEN'));
+});
+
+test('#232 purchase APIs and migration are denied in synthetic PROD before purchase data writes',()=>{
+ const s=setup();s.api.setup();const initial=s.snapshot();
+ const target=clone(initial);target.title='SUPPILO BILLING PROD';s.books.set('BILL-PROD-SYNTHETIC',target);
+ s.books.set('CRM-PROD-SYNTHETIC',{title:'CUSTOM SYNTHETIC PROD CRM',sheets:clone(s.crmBefore)});
+ Object.assign(s.props,{BILLING_ENVIRONMENT:'PROD',BILLING_PROD_MANUAL_ENABLED:'true',BILLING_PROD_TEST_VERIFIED:'true',
+  BILLING_PROD_SHEET_ID:'BILL-PROD-SYNTHETIC',CRM_PRODUCTION_SHEET_ID:'CRM-PROD-SYNTHETIC',BILLING_PROD_OWNER:owner,
+  BILLING_PROD_CRM_TITLE:'CUSTOM SYNTHETIC PROD CRM',BILLING_PROD_ARCHIVE_FOLDER_ID:'SYNTHETIC-PROD-ARCHIVE',BILLING_PROD_EARLIEST_ISSUE_DATE:'2027-01-01',BILLING_TEST_CASH_PURCHASE_SETUP_ENABLED:'true'});
+ const writes=s.writes;assert.throws(()=>s.api.cashPurchaseSetup());
+ for(const method of ['accounting.cashVatPurchaseList','accounting.recordCashVatPurchase','accounting.recordCashVatPurchasePayment','accounting.recordCashVatPurchaseCredit','accounting.cashVatPurchaseProposals','accounting.approveCashVatPurchaseEvent','accounting.cashVatPurchaseJournal'])assert.equal(s.rpc(method,{}).ok,false,method);
+ assert.equal(s.writes,writes);assert.deepEqual(s.books.get('BILL-PROD-SYNTHETIC'),target);
 });
