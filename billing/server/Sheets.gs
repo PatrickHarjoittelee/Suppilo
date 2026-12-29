@@ -16,7 +16,13 @@ const BILLING_PURCHASE_INTAKE_DEFS_={
  CashPurchaseIntakeBank:{primary_key:'bank_match_id',columns:['bank_match_id','intake_id','source','external_account_key','external_transaction_id','amount_cents','booking_date','evidence_id','evidence_sha256','source_hash','evidence_json','recorded_by','recorded_at','review_reason'],unique:[['external_account_key','external_transaction_id'],['evidence_id'],['evidence_sha256']],foreign_keys:{intake_id:'CashPurchaseIntake.intake_id'},enums:{source:['SYNTHETIC','BANK_TEST']}}
 };
 const BILLING_CASH_MONTH_DEF_={primary_key:'packet_id',columns:['packet_id','period_id','fingerprint','packet_json','status','reviewed_by','reviewed_at','review_reason'],unique:[['period_id']],foreign_keys:{},enums:{status:['REVIEWED_TEST']}};
-function billingTableDefs_(tables){return {...BILLING_SCHEMA_.tables,...(tables.JournalEntries!==undefined?{JournalEntries:BILLING_JOURNAL_DEF_}:{}),...(tables.CashVatEntries!==undefined?{CashVatEntries:BILLING_CASH_VAT_DEF_}:{}),...(tables.CashVatBankEntries!==undefined?{CashVatBankEntries:BILLING_CASH_BANK_DEF_}:{}),...(tables.CashVatExceptionEvidence!==undefined?{CashVatExceptionEvidence:BILLING_CASH_EXCEPTION_DEF_}:{}),...Object.fromEntries(Object.entries(BILLING_CASH_PURCHASE_DEFS_).filter(([name])=>tables[name]!==undefined)),...Object.fromEntries(Object.entries(BILLING_PURCHASE_INTAKE_DEFS_).filter(([name])=>tables[name]!==undefined)),...(tables.CashVatReviewPackets!==undefined?{CashVatReviewPackets:BILLING_CASH_MONTH_DEF_}:{})};}
+const BILLING_CASH_OPENING_DEFS_={
+ CashVatOpeningRegisters:{primary_key:'opening_id',columns:['opening_id','cutover_date','chart_id','chart_hash','source_hash','review_fingerprint','source_json','status','reviewed_by','reviewed_at','review_reason'],unique:[['cutover_date']],foreign_keys:{},enums:{status:['REVIEWED_TEST']}},
+ CashVatOpeningEntries:{primary_key:'entry_id',columns:['entry_id','opening_id','source_key','source_hash','accounting_date','period_id','status','fingerprint','proposal_json','approved_by','approved_at','review_reason','total_debit_cents','total_credit_cents'],unique:[['opening_id'],['source_key']],foreign_keys:{opening_id:'CashVatOpeningRegisters.opening_id'},enums:{status:['POSTED_TEST']}},
+ CashVatOpeningSettlements:{primary_key:'settlement_id',columns:['settlement_id','opening_id','item_key','source_type','source','external_account_key','external_transaction_id','allocation_id','payment_id','event_date','amount_cents','reverses_settlement_id','evidence_json','source_hash','recorded_by','recorded_at','review_reason'],unique:[['source','external_account_key','external_transaction_id'],['allocation_id'],['reverses_settlement_id']],foreign_keys:{opening_id:'CashVatOpeningRegisters.opening_id',allocation_id:'PaymentAllocations.allocation_id',payment_id:'Payments.payment_id',reverses_settlement_id:'CashVatOpeningSettlements.settlement_id'},enums:{source_type:['DIRECT_BANK','ALLOCATION']}},
+ CashVatOpeningSettlementEntries:{primary_key:'entry_id',columns:['entry_id','opening_id','settlement_id','item_key','source_key','source_hash','accounting_date','period_id','status','fingerprint','proposal_json','approved_by','approved_at','review_reason','total_debit_cents','total_credit_cents'],unique:[['settlement_id'],['source_key']],foreign_keys:{opening_id:'CashVatOpeningRegisters.opening_id',settlement_id:'CashVatOpeningSettlements.settlement_id'},enums:{status:['POSTED_TEST']}}
+};
+function billingTableDefs_(tables){return {...BILLING_SCHEMA_.tables,...(tables.JournalEntries!==undefined?{JournalEntries:BILLING_JOURNAL_DEF_}:{}),...(tables.CashVatEntries!==undefined?{CashVatEntries:BILLING_CASH_VAT_DEF_}:{}),...(tables.CashVatBankEntries!==undefined?{CashVatBankEntries:BILLING_CASH_BANK_DEF_}:{}),...(tables.CashVatExceptionEvidence!==undefined?{CashVatExceptionEvidence:BILLING_CASH_EXCEPTION_DEF_}:{}),...Object.fromEntries(Object.entries(BILLING_CASH_PURCHASE_DEFS_).filter(([name])=>tables[name]!==undefined)),...Object.fromEntries(Object.entries(BILLING_PURCHASE_INTAKE_DEFS_).filter(([name])=>tables[name]!==undefined)),...(tables.CashVatReviewPackets!==undefined?{CashVatReviewPackets:BILLING_CASH_MONTH_DEF_}:{}),...Object.fromEntries(Object.entries(BILLING_CASH_OPENING_DEFS_).filter(([name])=>tables[name]!==undefined))};}
 function billingRpc(request) {
   try {
     const actor=Session.getActiveUser().getEmail();
@@ -31,6 +37,7 @@ function billingRpc(request) {
       return BillingDelivery_.serve(request,env);
     }
     if(BillingSubscriptions_.routes.includes(request?.method))return config.mode==='PROD'?billingError_('NOT_READY','Tuotannon automaatio ei ole käytössä',request):BillingSubscriptions_.serve(request,env);
+    if(typeof BillingCashVatOpening_!=='undefined'&&BillingCashVatOpening_.routes.includes(request?.method))return BillingCashVatOpening_.serve(request,env);
     return BillingCore_.serve(request,env);
   }catch(e){return billingError_(e.billingCode||'INTERNAL',e.billingCode?e.message:'Laskutuspalvelun virhe',request);}
 }
@@ -114,10 +121,11 @@ function billingCell_(k,value){
   billingFail_('CONFIG_MISMATCH','Virheellinen tallennusmuoto');
 }
 function billingReadTables_(id,meta){
-  const defs={...BILLING_SCHEMA_.tables,...(meta.some(s=>s.title==='JournalEntries')?{JournalEntries:BILLING_JOURNAL_DEF_}:{}),...(meta.some(s=>s.title==='CashVatEntries')?{CashVatEntries:BILLING_CASH_VAT_DEF_}:{}),...(meta.some(s=>s.title==='CashVatBankEntries')?{CashVatBankEntries:BILLING_CASH_BANK_DEF_}:{}),...(meta.some(s=>s.title==='CashVatExceptionEvidence')?{CashVatExceptionEvidence:BILLING_CASH_EXCEPTION_DEF_}:{}),...Object.fromEntries(Object.entries(BILLING_CASH_PURCHASE_DEFS_).filter(([name])=>meta.some(s=>s.title===name))),...Object.fromEntries(Object.entries(BILLING_PURCHASE_INTAKE_DEFS_).filter(([name])=>meta.some(s=>s.title===name))),...(meta.some(s=>s.title==='CashVatReviewPackets')?{CashVatReviewPackets:BILLING_CASH_MONTH_DEF_}:{})},names=Object.keys(defs);
+  const defs={...BILLING_SCHEMA_.tables,...(meta.some(s=>s.title==='JournalEntries')?{JournalEntries:BILLING_JOURNAL_DEF_}:{}),...(meta.some(s=>s.title==='CashVatEntries')?{CashVatEntries:BILLING_CASH_VAT_DEF_}:{}),...(meta.some(s=>s.title==='CashVatBankEntries')?{CashVatBankEntries:BILLING_CASH_BANK_DEF_}:{}),...(meta.some(s=>s.title==='CashVatExceptionEvidence')?{CashVatExceptionEvidence:BILLING_CASH_EXCEPTION_DEF_}:{}),...Object.fromEntries(Object.entries(BILLING_CASH_PURCHASE_DEFS_).filter(([name])=>meta.some(s=>s.title===name))),...Object.fromEntries(Object.entries(BILLING_PURCHASE_INTAKE_DEFS_).filter(([name])=>meta.some(s=>s.title===name))),...(meta.some(s=>s.title==='CashVatReviewPackets')?{CashVatReviewPackets:BILLING_CASH_MONTH_DEF_}:{}),...Object.fromEntries(Object.entries(BILLING_CASH_OPENING_DEFS_).filter(([name])=>meta.some(s=>s.title===name)))},names=Object.keys(defs);
   if(names.some(n=>!meta.some(s=>s.title===n)))billingFail_('CONFIG_MISMATCH','Laskutuksen testitaulut puuttuvat');
   const values=Sheets.Spreadsheets.Values.batchGet(id,{ranges:names.map(n=>"'"+n+"'"),valueRenderOption:'UNFORMATTED_VALUE'}).valueRanges;
   const tables={};
+  const openingNames=Object.keys(BILLING_CASH_OPENING_DEFS_);if(openingNames.some(n=>names.includes(n))&&!openingNames.every(n=>names.includes(n)))billingFail_('CONFIG_MISMATCH','TEST-avaussiirtymä on kesken');
   const intakeNames=Object.keys(BILLING_PURCHASE_INTAKE_DEFS_);if(intakeNames.some(n=>names.includes(n))&&!intakeNames.every(n=>names.includes(n)))billingFail_('CONFIG_MISMATCH','TEST-ostotositesiirtymä on kesken');
   const apNames=Object.keys(BILLING_CASH_PURCHASE_DEFS_);if(apNames.some(n=>names.includes(n))&&!apNames.every(n=>names.includes(n)))billingFail_('CONFIG_MISMATCH','TEST-ostotaulujen siirtymä on kesken');
   names.forEach((name,i)=>{
@@ -160,6 +168,23 @@ function billingValidateTables_(tables){
   }
   for(const r of tables.CashPurchaseIntakeEvidence||[]){const e=r.evidence_json;if(!e||!r.source_hash||!r.review_reason||e.evidence_id!==r.evidence_id||e.channel!==r.channel||e.evidence_sha256!==r.evidence_sha256)fail();if(r.evidence_sha256&&(tables.CashPurchaseIntakeEvidence||[]).some(x=>x.intake_id!==r.intake_id&&x.evidence_sha256===r.evidence_sha256))fail();}
   for(const r of tables.CashPurchaseIntakeBank||[]){const e=r.evidence_json;if(!e||!r.source_hash||!r.review_reason||e.evidence_id!==r.evidence_id||e.evidence_sha256!==r.evidence_sha256||e.amount_cents!==r.amount_cents||e.booking_date!==r.booking_date||e.external_account_key!==r.external_account_key||e.external_transaction_id!==r.external_transaction_id||e.source!==r.source)fail();}
+  for(const r of tables.CashVatOpeningRegisters||[]){if(r.status!=='REVIEWED_TEST'||r.source_json?.cutover_date!==r.cutover_date||!r.chart_hash||!r.source_hash||!r.review_fingerprint||!r.reviewed_by||!r.reviewed_at||!r.review_reason)fail();}
+  for(const r of tables.CashVatOpeningSettlements||[]){const q=r.evidence_json;if(!q||r.source_type!==q.source_type||r.event_date!==q.event_date||r.amount_cents!==q.amount_cents||r.reverses_settlement_id!==q.reverses_settlement_id||r.source!==(q.source??null)||r.external_account_key!==(q.external_account_key??null)||r.external_transaction_id!==(q.external_transaction_id??null)||r.allocation_id!==(q.allocation_id??null)||r.payment_id!==(q.payment_id??null)||!r.source_hash||!r.review_reason)fail();}
+  const openingBankKeys=new Set();
+  for(const r of tables.CashVatOpeningSettlements||[]){
+    if(r.source_type!=='DIRECT_BANK')continue;
+    const k=x=>x.external_account_key&&x.external_transaction_id?JSON.stringify([String(x.external_account_key).toUpperCase(),String(x.external_transaction_id).toUpperCase()]):null,id=k(r);
+    if(!id||openingBankKeys.has(id)||[...tables.Payments,...(tables.CashVatPurchaseEvents||[]),...(tables.CashVatExceptionEvidence||[]),...(tables.CashPurchaseIntakeBank||[])].some(x=>k(x)===id))fail();
+    openingBankKeys.add(id);
+  }
+  for(const r of [...(tables.CashVatOpeningEntries||[]),...(tables.CashVatOpeningSettlementEntries||[])]){
+    const q=r.proposal_json,ls=q?.lines,opening=tables.CashVatOpeningRegisters.find(x=>x.opening_id===r.opening_id);
+    if(!opening||r.status!=='POSTED_TEST'||q?.test_only!==true||q.status!=='PROPOSED'||q.vat_effect_cents!==0||!['source_key','source_hash','opening_id','accounting_date','period_id','fingerprint','total_debit_cents','total_credit_cents'].every(k=>r[k]===q[k])||
+      !Array.isArray(ls)||!ls.length||!ls.every(l=>Number.isSafeInteger(l.debit_cents)&&Number.isSafeInteger(l.credit_cents)&&l.debit_cents>=0&&l.credit_cents>=0&&(l.debit_cents===0)!==(l.credit_cents===0)))fail();
+    const d=ls.reduce((n,l)=>n+l.debit_cents,0),c=ls.reduce((n,l)=>n+l.credit_cents,0);if(!Number.isSafeInteger(d)||d<=0||d!==c||d!==r.total_debit_cents||c!==r.total_credit_cents)fail();
+    if(r.settlement_id){if(q.entry_type!=='PRIOR_TAX_SETTLEMENT'||q.settlement_id!==r.settlement_id||q.item_key!==r.item_key||ls.some(l=>!['receivables','payables','bank','bank_clearing'].includes(l.role)))fail();}
+    else if(q.entry_type!=='OPENING'||r.source_hash!==opening.source_hash||ls.some(l=>l.role!=='opening_balance'))fail();
+  }
   for(const r of tables.CashVatReviewPackets||[]){const q=r.packet_json;if(!q||q.test_only!==true||q.official_vat_return!==false||q.production_posting!==false||q.review_status!=='READY_FOR_OWNER_REVIEW'||q.blocker_count!==0||r.status!=='REVIEWED_TEST'||r.period_id!==q.period_id||r.fingerprint!==q.fingerprint||!r.reviewed_by||!r.reviewed_at||!r.review_reason)fail();}
   const cutovers=new Set();
   for(const r of tables.CashVatExceptionEvidence||[]){
@@ -231,6 +256,22 @@ function setupBillingJournal_(mode,flag,name='JournalEntries',def=BILLING_JOURNA
     const fresh=Sheets.Spreadsheets.get(cfg.billing,{fields:'sheets(properties(sheetId,title,gridProperties))'}).sheets.map(s=>s.properties);
     if(!Array.isArray(billingReadTables_(cfg.billing,fresh)[name]))billingFail_('UNKNOWN_OUTCOME','Siirtymää ei voitu varmistaa');
   });}finally{props.setProperty(flag,'false');}
+}
+function setupBillingCashVatOpeningTest(){
+  const props=PropertiesService.getScriptProperties(),flag='BILLING_TEST_CASH_OPENING_SETUP_ENABLED',actor=(Session.getActiveUser().getEmail()||'').toLowerCase(),owner=(props.getProperty('BILLING_TEST_OWNER')||'').toLowerCase();
+  if(!actor||!owner||actor!==owner||props.getProperty('BILLING_ENVIRONMENT')!=='TEST'||props.getProperty(flag)!=='true')billingFail_('FORBIDDEN','Vain omistajan luvitettu TEST-siirtymä');
+  try{const cfg=billingConfig_();if(cfg.mode!=='TEST'||cfg.owner!==actor)billingFail_('FORBIDDEN','Vain omistajan TEST-siirtymä');
+    return billingLock_(()=>{
+      const meta=Sheets.Spreadsheets.get(cfg.billing,{fields:'sheets(properties(sheetId,title,gridProperties))'}).sheets.map(s=>s.properties),tables=billingReadTables_(cfg.billing,meta);
+      const names=Object.keys(BILLING_CASH_OPENING_DEFS_);if(names.every(n=>Array.isArray(tables[n])))return;
+      if(names.some(n=>tables[n]!==undefined))billingFail_('CONFIG_MISMATCH','TEST-avaussiirtymä on kesken');
+      let sheetId=Math.max(0,...meta.map(s=>s.sheetId));const requests=[];
+      for(const name of names){const columns=BILLING_CASH_OPENING_DEFS_[name].columns;++sheetId;requests.push({addSheet:{properties:{sheetId,title:name,gridProperties:{rowCount:1000,columnCount:columns.length,frozenRowCount:1}}}},{updateCells:{start:{sheetId,rowIndex:0,columnIndex:0},rows:[{values:columns.map(k=>billingCell_('',k))}],fields:'userEnteredValue'}});}
+      Sheets.Spreadsheets.batchUpdate({requests},cfg.billing);
+      const fresh=Sheets.Spreadsheets.get(cfg.billing,{fields:'sheets(properties(sheetId,title,gridProperties))'}).sheets.map(s=>s.properties),after=billingReadTables_(cfg.billing,fresh);
+      if(!names.every(n=>Array.isArray(after[n])))billingFail_('UNKNOWN_OUTCOME','TEST-avaussiirtymää ei voitu varmistaa');
+    });
+  }finally{props.setProperty(flag,'false');}
 }
 function setupBillingCashVatMonthTest(){return setupBillingJournal_('TEST','BILLING_TEST_CASH_MONTH_SETUP_ENABLED','CashVatReviewPackets',BILLING_CASH_MONTH_DEF_);}
 function setupBillingCashVatExceptionTest(){return setupBillingJournal_('TEST','BILLING_TEST_CASH_EXCEPTION_SETUP_ENABLED','CashVatExceptionEvidence',BILLING_CASH_EXCEPTION_DEF_);}

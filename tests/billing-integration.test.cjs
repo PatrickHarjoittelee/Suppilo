@@ -79,7 +79,7 @@ function setup(){
     DriveApp:{Access:{PRIVATE:'PRIVATE'},getFolderById:id=>{if(id==='SYNTHETIC-PROD-ARCHIVE')return {...privateObject,getName:()=> 'SUPPILO BILLING ARCHIVE PROD'};assert.equal(id,'TEST-ARCHIVE');return mockFolder;},getFileById:id=>{assert.equal(id,'BILL-PROD-SYNTHETIC');return privateObject;}},
     GmailApp:{sendEmail:()=>assert.fail('no real mail')},MailApp:{sendEmail:()=>assert.fail('no real mail')}
   });
-  const api=vm.runInContext(script+'\n;({rpc:billingRpc,setup:setupBillingTest_,read:billingReadTables_,smoke:runBillingSmokeTest_,manualSmoke:runBillingSmokeTest,journalSetup:setupBillingJournalTest,cashVatSetup:setupBillingCashVatTest,cashBankSetup:setupBillingCashVatBankTest,cashPurchaseSetup:setupBillingCashVatPurchasesTest,purchaseIntakeSetup:setupBillingPurchaseIntakeTest,cashMonthSetup:setupBillingCashVatMonthTest,cashExceptionSetup:setupBillingCashVatExceptionTest,combinedCashSmoke:runBillingCashVatSmokeTest,closeCombinedCashSmoke:closeBillingCashVatSmokeTest,verifyCombinedCashSmoke:verifyBillingCashVatSmokeTest,journalSmoke:runBillingJournalSmokeTest,journalRecovery:recoverBillingJournalSmokeTest,journalProductionSetup:setupBillingJournalProduction})',context);
+  const api=vm.runInContext(script+'\n;({rpc:billingRpc,setup:setupBillingTest_,read:billingReadTables_,smoke:runBillingSmokeTest_,manualSmoke:runBillingSmokeTest,journalSetup:setupBillingJournalTest,cashVatSetup:setupBillingCashVatTest,cashBankSetup:setupBillingCashVatBankTest,cashPurchaseSetup:setupBillingCashVatPurchasesTest,purchaseIntakeSetup:setupBillingPurchaseIntakeTest,cashMonthSetup:setupBillingCashVatMonthTest,cashOpeningSetup:setupBillingCashVatOpeningTest,cashExceptionSetup:setupBillingCashVatExceptionTest,combinedCashSmoke:runBillingCashVatSmokeTest,closeCombinedCashSmoke:closeBillingCashVatSmokeTest,verifyCombinedCashSmoke:verifyBillingCashVatSmokeTest,journalSmoke:runBillingJournalSmokeTest,journalRecovery:recoverBillingJournalSmokeTest,journalProductionSetup:setupBillingJournalProduction})',context);
   function rpc(method,params,request_id=crypto.randomUUID()){return clone(api.rpc({method,params,request_id,api_version:1}));}
   function ok(...args){const r=rpc(...args);assert.equal(r.ok,true,JSON.stringify(r));return r.data;}
   function tables(){return clone(api.read('BILL-TEST',metadata('BILL-TEST').sheets.map(s=>s.properties)));}
@@ -1016,4 +1016,118 @@ test('#232 production cash preflight is read-only and cannot activate posting ev
  assert.equal(s.rpc('accounting.reviewCashVatMonth',{period_id:'2027-01'}).ok,false);
  s.props.BILLING_TEST_CASH_MONTH_SETUP_ENABLED='true';assert.throws(()=>s.api.cashMonthSetup());
  assert.equal(s.writes,writes);
+});
+
+test('#232 TEST opening trial balance reconciles partial prior-reported AR/AP and exact bank/tax controls; settlements never re-report VAT',()=>{
+ const s=setup();s.api.setup();
+ for(const [key,fn] of [['BILLING_TEST_JOURNAL_SETUP_ENABLED','journalSetup'],['BILLING_TEST_CASH_VAT_SETUP_ENABLED','cashVatSetup'],
+  ['BILLING_TEST_CASH_BANK_SETUP_ENABLED','cashBankSetup'],['BILLING_TEST_CASH_EXCEPTION_SETUP_ENABLED','cashExceptionSetup'],['BILLING_TEST_CASH_PURCHASE_SETUP_ENABLED','cashPurchaseSetup'],
+  ['BILLING_TEST_PURCHASE_INTAKE_SETUP_ENABLED','purchaseIntakeSetup'],['BILLING_TEST_CASH_MONTH_SETUP_ENABLED','cashMonthSetup']]){
+   s.props[key]='true';s.api[fn]();
+ }
+ assert.throws(()=>s.api.cashOpeningSetup(),/omistajan/);
+ s.props.BILLING_TEST_CASH_OPENING_SETUP_ENABLED='true';s.api.cashOpeningSetup();assert.equal(s.props.BILLING_TEST_CASH_OPENING_SETUP_ENABLED,'false');
+ const prior=s.snapshot();s.props.BILLING_TEST_CASH_OPENING_SETUP_ENABLED='true';s.api.cashOpeningSetup();assert.deepEqual(s.snapshot(),prior);
+ const put=(key,v)=>{const rs=s.books.get('BILL-TEST').sheets.find(x=>x.title==='Settings').rows,old=rs.find(x=>x[0]===key);if(old)old[1]=JSON.stringify(v);else rs.push([key,JSON.stringify(v),1,'2027-01-31T10:00:00Z',owner]);};
+ s.day('2026-12-15');const d=s.ok('invoices.createDraft',{account_id:account,currency:'EUR',rows:[{...line,unit_net_cents:10000}]});
+ const u=s.ok('invoices.updateDraft',{invoice_id:d.invoice.invoice_id,expected_version:d.version,patch:{service_from:'2026-12-15'}});
+ const i=s.ok('invoices.issue',{invoice_id:d.invoice.invoice_id,expected_version:u.version}).invoice;
+ s.day('2026-12-20');
+ s.ok('payments.import',{source:'SYNTHETIC',batch_id:'SYNTHETIC-OLD-PARTIAL',transactions:[{external_account_key:'SYNTHETIC-BANK',external_transaction_id:'SYNTHETIC-OLD-PARTIAL',amount_cents:5020,booking_date:'2026-12-20',reference:i.reference}]});
+ const roles=['receivables','sales_income','deferred_output_vat','output_vat','bank_clearing'],journal_accounts=Object.fromEntries(roles.map(r=>[r,'TEST-'+r]));
+ const purchase_accounts=Object.fromEntries(['expense','payables','deferred_input_vat','deductible_input_vat'].map(r=>[r,'TEST-'+r]));
+ const policy={basis:'CASH',preview_enabled:true,eligibility_verified:true,consistent_sales_and_purchases:true,statutory_calendar_turnover_cents:10000000,eligibility_year:'2027',transition_date:'2027-01-01',
+   journal_test_enabled:true,journal_bank_test_enabled:true,journal_bank_required:true,journal_exception_test_enabled:true,purchase_journal_test_enabled:true,monthly_reconciliation_test_enabled:true,
+   opening_register_test_enabled:true,opening_register_required:true,opening_fiscal_year_start:'2027-01-01',journal_chart_verified:true,journal_chart_id:'SYNTHETIC-OPENING-CHART',journal_accounts,purchase_accounts,
+   journal_chart_accounts:[...Object.values(journal_accounts),...Object.values(purchase_accounts),'TEST-BANK','TEST-EQUITY'].map(code=>({code})),journal_bank_accounts:{'SYNTHETIC-BANK':'TEST-BANK'},
+   opening_balance_sheet_accounts:{[journal_accounts.receivables]:'ASSET',[purchase_accounts.payables]:'LIABILITY',[journal_accounts.deferred_output_vat]:'LIABILITY',[purchase_accounts.deferred_input_vat]:'ASSET',
+     [journal_accounts.output_vat]:'LIABILITY',[purchase_accounts.deductible_input_vat]:'ASSET',[journal_accounts.bank_clearing]:'ASSET','TEST-BANK':'ASSET','TEST-EQUITY':'EQUITY'},
+   journal_periods:[{period_id:'2027-01',status:'OPEN'},{period_id:'2027-02',status:'OPEN'}]};
+ put('accounting_sales_v1',{basis:'CASH'});put('accounting_cash_policy_v1',policy);put('purchase_intake_v1',{test_enabled:true});
+ s.day('2027-01-01');assert.equal(s.ok('accounting.journalConfig',{}).cash_opening_test_only,true);
+ const H=k=>crypto.createHash('sha256').update('synthetic-'+k).digest('hex');
+ const proof=k=>({evidence_id:'SYNTHETIC-'+k,evidence_sha256:H(k)});
+ const balanceLine=(account_code,debit_cents,credit_cents)=>({account_code,debit_cents,credit_cents});
+ const source={cutover_date:'2027-01-01',previous_close_date:'2026-12-31',closing_evidence_id:'SYNTHETIC-CLOSE',closing_evidence_sha256:H('CLOSE'),
+   coverage:{prior_close_complete:true,tax_classification_complete:true,all_open_items_complete:true,bank_statement_complete:true,profit_loss_closed:true},
+   trial_balance:[balanceLine(journal_accounts.receivables,7530,0),balanceLine(purchase_accounts.payables,0,7530),balanceLine('TEST-BANK',20000,0),balanceLine(journal_accounts.output_vat,0,2550),balanceLine(purchase_accounts.deductible_input_vat,1000,0),balanceLine('TEST-EQUITY',0,18450)],
+   open_items:[
+     {item_key:'SYNTHETIC-AR-OPEN',kind:'AR',counterparty_key:i.account_id,document_number:i.invoice_number,document_date:'2026-12-15',performance_date:'2026-12-15',source_sha256:i.immutable_hash,source_invoice_id:i.invoice_id,original_gross_cents:12550,original_vat_cents:2550,open_gross_cents:7530,open_vat_cents:1530,prior_tax_period:'2026-12',prior_tax_treatment:'ALREADY_REPORTED',tax_evidence_id:'SYNTHETIC-AR-VAT',tax_evidence_sha256:H('AR-VAT'),currency:'EUR',domestic:true,ordinary:true,tax_code:'FI_STANDARD',vat_bps:2550},
+     {item_key:'SYNTHETIC-AP-OPEN',kind:'AP',counterparty_key:'SYNTHETIC-OLD-SUPPLIER',document_number:'SYNTHETIC-OLD-AP',document_date:'2026-12-18',performance_date:'2026-12-18',source_sha256:H('OLD-AP'),original_gross_cents:12550,original_vat_cents:2550,open_gross_cents:7530,open_vat_cents:1530,prior_tax_period:'2026-12',prior_tax_treatment:'ALREADY_DEDUCTED',tax_evidence_id:'SYNTHETIC-AP-VAT',tax_evidence_sha256:H('AP-VAT'),currency:'EUR',domestic:true,ordinary:true,tax_code:'FI_STANDARD',vat_bps:2550,fully_deductible:true}
+   ],bank_balances:[{external_account_key:'SYNTHETIC-BANK',statement_balance_cents:20000,...proof('OPEN-BANK')}],
+   tax_opening_balances:{output_vat_net_credit_cents:2550,deductible_input_vat_net_debit_cents:1000,deferred_output_vat_net_credit_cents:0,deferred_input_vat_net_debit_cents:0,bank_clearing_net_debit_cents:0,...proof('OPEN-TAX')}};
+ const review={confirm_review:true,review_reason:'Synthetic reviewed prior close'};
+ const record=source=>s.ok('accounting.recordCashVatOpening',{source,...review});
+ const invalid=clone(source);invalid.open_items[0].open_gross_cents=7000;
+ assert.equal(s.rpc('accounting.recordCashVatOpening',{source:invalid,...review}).ok,false);
+ const omitted=clone(source);omitted.open_items=omitted.open_items.filter(x=>x.kind!=='AR');omitted.trial_balance=omitted.trial_balance.filter(x=>x.account_code!==journal_accounts.receivables);omitted.trial_balance.find(x=>x.account_code==='TEST-EQUITY').credit_cents-=7530;
+ assert.equal(s.rpc('accounting.recordCashVatOpening',{source:omitted,...review}).ok,false);
+ assert.equal(s.rpc('accounting.recordCashVatOpening',{source:{...source,bank_balances:[]},...review}).ok,false);
+ assert.equal(s.rpc('accounting.recordCashVatOpening',{source:{...source,tax_opening_balances:undefined},...review}).ok,false);
+ assert.equal(s.rpc('accounting.recordCashVatOpening',{source:{...source,open_items:source.open_items.map(x=>({...x,prior_tax_treatment:'UNKNOWN'}))},...review}).ok,false);
+ assert.equal(s.tables().CashVatOpeningRegisters.length,0);
+ const created=record(source);assert.equal(created.duplicate,false);assert.equal(record(source).duplicate,true);
+ assert.equal(s.rpc('accounting.recordCashVatOpening',{source:{...source,closing_evidence_sha256:H('CHANGED')},...review}).error.code,'CONFLICT');
+ let q=s.ok('accounting.cashVatOpeningProposal',{});assert.equal(q.vat_effect_cents,0);assert.equal(q.total_debit_cents,28530);assert.equal(q.total_credit_cents,28530);assert.ok(q.lines.every(x=>x.role==='opening_balance'));
+ // A current receipt can be staged, but bank posting is blocked until opening.
+ s.day('2027-01-02');
+ const receipt={external_account_key:'SYNTHETIC-BANK',external_transaction_id:'SYNTHETIC-OPEN-AR-PAY',amount_cents:2510,booking_date:'2027-01-02',reference:i.reference};
+ const pm=s.ok('payments.import',{source:'SYNTHETIC',batch_id:'SYNTHETIC-OPEN-AR-PAY',transactions:[receipt]}).accepted[0];
+ const bankProposal=payment_id=>s.ok('accounting.cashVatBankProposal',{payment_id});
+ const bankApprove=p=>s.ok('accounting.approveCashVatBank',{payment_id:p.payment_id,fingerprint:p.fingerprint,confirm_post:true,review_reason:'Synthetic bank'});
+ assert.equal(bankProposal(pm).can_approve,false);
+ const args={fingerprint:q.fingerprint,confirm_post:true,review_reason:'Synthetic opening approval'},rid=crypto.randomUUID();
+ s.fail(1,true);assert.equal(s.rpc('accounting.approveCashVatOpening',args,rid).error.code,'UNKNOWN_OUTCOME');
+ assert.equal(s.ok('accounting.approveCashVatOpening',args,rid).duplicate,false);assert.equal(s.ok('accounting.approveCashVatOpening',args).duplicate,true);assert.equal(s.tables().CashVatOpeningEntries.length,1);
+ bankApprove(bankProposal(pm));
+ const allocation_id=s.tables().PaymentAllocations.find(x=>x.payment_id===pm).allocation_id;
+ const a=s.ok('accounting.recordCashVatOpeningAllocation',{item_key:'SYNTHETIC-AR-OPEN',allocation_id,...review});
+ assert.equal(s.ok('accounting.recordCashVatOpeningAllocation',{item_key:'SYNTHETIC-AR-OPEN',allocation_id,...review}).duplicate,true);
+ const proposals=()=>s.ok('accounting.cashVatOpeningSettlementProposals',{}).proposals;
+ const approve=q=>s.ok('accounting.approveCashVatOpeningSettlement',{source_key:q.source_key,fingerprint:q.fingerprint,confirm_post:true,review_reason:'Synthetic legacy settlement'});
+ q=proposals().at(-1);assert.equal(q.vat_effect_cents,0);assert.equal(q.lines.find(x=>x.role==='bank_clearing').debit_cents,2510);approve(q);
+ const status=()=>s.ok('accounting.cashVatOpeningStatus',{});
+ assert.equal(status().items.find(x=>x.kind==='AR').posted_remaining_cents,5020);
+ const outgoing=(name,amount,date,extra={})=>({source:'SYNTHETIC',external_account_key:'SYNTHETIC-BANK',external_transaction_id:'SYNTHETIC-'+name,amount_cents:amount,booking_date:date,value_date:date,...proof(name),...extra});
+ s.day('2027-01-03');const apPay=outgoing('OPEN-AP-PAY',2510,'2027-01-03');
+ const ap=s.ok('accounting.recordCashVatOpeningSettlement',{item_key:'SYNTHETIC-AP-OPEN',settlement:apPay,...review});
+ q=proposals().at(-1);assert.equal(q.lines.find(x=>x.role==='bank').credit_cents,2510);assert.equal(q.vat_effect_cents,0);approve(q);
+ assert.equal(status().items.find(x=>x.kind==='AP').posted_remaining_cents,5020);
+ assert.equal(s.rpc('payments.import',{source:'BANK_TEST',batch_id:'SYNTHETIC-OPEN-DUP',transactions:[{external_account_key:apPay.external_account_key.toLowerCase(),external_transaction_id:apPay.external_transaction_id.toLowerCase(),amount_cents:2510,booking_date:'2027-01-03'}]}).error.code,'CONFLICT');
+ s.day('2027-01-04');
+ s.ok('accounting.recordCashVatOpeningSettlement',{item_key:'SYNTHETIC-AP-OPEN',settlement:outgoing('OPEN-AP-REV',-2510,'2027-01-04',{reverses_settlement_id:ap.settlement.settlement_id}),...review});
+ approve(proposals().at(-1));assert.equal(status().items.find(x=>x.kind==='AP').posted_remaining_cents,7530);
+ s.day('2027-01-05');const reversal=s.ok('payments.import',{source:'SYNTHETIC',batch_id:'SYNTHETIC-OPEN-AR-REV',transactions:[{...receipt,external_transaction_id:'SYNTHETIC-OPEN-AR-REV',booking_date:'2027-01-05',amount_cents:-2510,reverses_payment_id:pm}]}).accepted[0];
+ bankApprove(bankProposal(reversal));const ra=s.tables().PaymentAllocations.find(x=>x.payment_id===reversal).allocation_id;
+ s.ok('accounting.recordCashVatOpeningAllocation',{item_key:'SYNTHETIC-AR-OPEN',allocation_id:ra,...review});approve(proposals().at(-1));
+ assert.equal(status().items.find(x=>x.kind==='AR').posted_remaining_cents,7530);
+ assert.equal(status().vat_effect_cents,0);assert.equal(s.tables().CashVatOpeningSettlementEntries.length,4);
+ const month=s.ok('accounting.cashVatMonthlyReconciliation',{period_id:'2027-01'}).packet;
+ assert.equal(month.output_vat_cents,0);assert.equal(month.deductible_input_vat_cents,0);assert.equal(month.prior_reported_opening_vat_cents,1530);assert.equal(month.prior_deducted_opening_vat_cents,1530);
+ assert.equal(month.opening_trial_balance.bank_opening_cents,20000);assert.equal(month.opening_trial_balance.prior_tax_control_balances.output_vat_net_credit_cents,2550);assert.equal(month.opening_trial_balance.prior_tax_control_balances.deductible_input_vat_net_debit_cents,1000);
+ assert.equal(month.posted_counts.opening_settlements,4);assert.equal(month.bank_clearing_net_credit_cents,0);assert.equal(month.bank_movement_cents,0);
+ assert.ok(!month.blockers.some(x=>['LEGACY_OPENING_JOURNAL_NOT_IMPLEMENTED','LEGACY_SETTLEMENT_UNPOSTED','ALLOCATION_NOT_APPROVED','OPENING_SOURCE_VERIFICATION_FAILED'].includes(x.code)),JSON.stringify(month.blockers));
+ s.day('2027-02-01');policy.journal_periods[0].status='LOCKED';
+ const checked=name=>({verified:true,...proof(name),reviewed_on:'2027-02-01'});
+ policy.monthly_review_registers={'2027-01':{bank_statement:{...checked('OPENING-JAN-BANK'),accounts:[{account_code:'TEST-BANK',opening_cents:20000,closing_cents:20000,net_movement_cents:0}]},receipt_register:checked('OPENING-JAN-RECEIPTS'),opening_register:checked('OPENING-JAN-OPEN'),unsupported_cases:checked('OPENING-JAN-CASES')}};
+ policy.statutory_turnover_registers={'2027':{...checked('OPENING-JAN-TURNOVER'),calendar_year:'2027',method:'STATUTORY_CALENDAR_YEAR',includes_outside_suppilo:true,total_cents:10000,reviewed_through:'2027-01-31'}};
+ put('accounting_cash_policy_v1',policy);
+ const closed=s.ok('accounting.cashVatMonthlyReconciliation',{period_id:'2027-01'}).packet;
+ assert.equal(closed.review_status,'READY_FOR_OWNER_REVIEW',JSON.stringify(closed.blockers));assert.equal(closed.net_vat_cents,0);assert.equal(closed.opening_trial_balance.bank_opening_cents,20000);
+ const reviewed=s.ok('accounting.reviewCashVatMonth',{period_id:'2027-01',fingerprint:closed.fingerprint,confirm_review:true,review_reason:'Synthetic opening month'});
+ assert.equal(reviewed.packet.status,'REVIEWED_TEST');assert.equal(reviewed.packet.packet_json.net_vat_cents,0);
+ policy.monthly_review_registers['2027-01'].bank_statement.accounts[0].opening_cents=20001;
+ policy.monthly_review_registers['2027-01'].bank_statement.accounts[0].closing_cents=20001;put('accounting_cash_policy_v1',policy);
+ const mismatch=s.ok('accounting.cashVatMonthlyReconciliation',{period_id:'2027-01'});
+ assert.ok(mismatch.packet.blockers.some(x=>x.code==='BANK_OPENING_BALANCE_MISMATCH'));assert.equal(mismatch.reviewed_packet.review_matches_current,false);
+ assert.ok(s.mutations.every(id=>id==='BILL-TEST'));assert.ok(!s.reads.includes('PROD-NEVER-OPEN'));
+});
+
+test('#232 all opening and settlement APIs and migration denied in synthetic PROD before any write',()=>{
+ const s=setup();s.api.setup();const initial=s.snapshot(),target=clone(initial);target.title='SUPPILO BILLING PROD';s.books.set('BILL-PROD-SYNTHETIC',target);
+ s.books.set('CRM-PROD-SYNTHETIC',{title:'CUSTOM SYNTHETIC PROD CRM',sheets:clone(s.crmBefore)});
+ Object.assign(s.props,{BILLING_ENVIRONMENT:'PROD',BILLING_PROD_MANUAL_ENABLED:'true',BILLING_PROD_TEST_VERIFIED:'true',BILLING_PROD_SHEET_ID:'BILL-PROD-SYNTHETIC',CRM_PRODUCTION_SHEET_ID:'CRM-PROD-SYNTHETIC',BILLING_PROD_OWNER:owner,BILLING_PROD_CRM_TITLE:'CUSTOM SYNTHETIC PROD CRM',BILLING_PROD_ARCHIVE_FOLDER_ID:'SYNTHETIC-PROD-ARCHIVE',BILLING_PROD_EARLIEST_ISSUE_DATE:'2027-01-01',BILLING_TEST_CASH_OPENING_SETUP_ENABLED:'true'});
+ const writes=s.writes;assert.throws(()=>s.api.cashOpeningSetup());
+ for(const method of ['accounting.recordCashVatOpening','accounting.cashVatOpeningProposal','accounting.approveCashVatOpening','accounting.cashVatOpeningStatus','accounting.recordCashVatOpeningSettlement','accounting.recordCashVatOpeningAllocation','accounting.cashVatOpeningSettlementProposals','accounting.approveCashVatOpeningSettlement'])assert.equal(s.rpc(method,{}).ok,false);
+ assert.equal(s.writes,writes);assert.deepEqual(s.books.get('BILL-PROD-SYNTHETIC'),target);
 });

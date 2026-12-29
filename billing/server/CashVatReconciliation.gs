@@ -34,10 +34,10 @@ const BillingCashVatReconciliation_=(()=>{
    const end=d.toISOString().slice(0,10);d.setUTCDate(d.getUTCDate()-1);const last=d.toISOString().slice(0,10);
    need(start<=today,'Tuleva ALV-kausi');return {start,end,last,as_of:today<last?today:last,ended:today>=end};
  }
- function build({t,policy,period_id,today,hash,verifySale,verifyPurchase,verifyBank,verifyCutover,verifyIntake}){
+ function build({t,policy,period_id,today,hash,verifySale,verifyPurchase,verifyBank,verifyCutover,verifyIntake,verifyOpening}){
    const b=bounds(period_id,today),asOf=b.as_of,cutoff=policy.transition_date;
    need(validDate(cutoff)&&period_id>=cutoff.slice(0,7),'ALV-kausi edeltää siirtymää');
-   const blockers=[],warnings=[],manifest=[],sales=[],ap=[],bank=[],priorOpenings=[];
+   const blockers=[],warnings=[],manifest=[],sales=[],ap=[],bank=[],priorOpenings=[],openingSettlements=[];let opening=null;
    const add=(code,id=null,detail_codes=undefined)=>blockers.push({code,source_id:id,...(detail_codes?{detail_codes}:{})});
    const note=(lane,rows)=>{for(const r of rows)manifest.push([lane,r.source_key,r.fingerprint]);};
    const existing=(rows,idKey,id)=>rows.filter(r=>r[idKey]===id&&r.accounting_date<=asOf);
@@ -62,9 +62,36 @@ const BillingCashVatReconciliation_=(()=>{
    if(!tr.verified)add('STATUTORY_TURNOVER_UNVERIFIED',period_id.slice(0,4));
    if(tr.status==='LIMIT_EXCEEDED_REVIEW')add('STATUTORY_TURNOVER_LIMIT_EXCEEDED',period_id.slice(0,4));
    if(tr.status==='NEAR_LIMIT_REVIEW')warnings.push('STATUTORY_TURNOVER_NEAR_LIMIT');
+   if(verifyOpening){
+     try{
+       const candidate=verifyOpening(asOf);
+       if(candidate){
+         if(!candidate.opening_entry)add('OPENING_VOUCHER_UNPOSTED',candidate.register.opening_id);
+         else{
+           opening=candidate;manifest.push(['opening',opening.register.source_hash,opening.opening_entry.fingerprint]);
+           openingSettlements.push(...opening.posted);note('opening-settlement',opening.posted);
+           for(const q of opening.proposals.slice(opening.posted.length)){add('OPENING_SETTLEMENT_UNPOSTED',q.source_key);manifest.push(['unposted-opening-settlement',q.source_key,q.fingerprint]);}
+           for(const i of opening.source.open_items.filter(x=>x.kind==='AR'))priorOpenings.push({invoice_id:i.source_invoice_id,prior_period:i.prior_tax_period,reported_vat_cents:i.open_vat_cents,open_gross_cents:i.open_gross_cents});
+         }
+       }
+     }catch(_){add('OPENING_SOURCE_VERIFICATION_FAILED',period_id);}
+   }
+   if(policy.opening_register_required===true&&!opening)add('VERIFIED_OPENING_REQUIRED',period_id);
+   if(!verifyOpening&&(t.CashVatOpeningRegisters||[]).some(x=>x.cutover_date<=asOf))add('OPENING_GATE_DISABLED',period_id);
    for(const i of t.Invoices.filter(x=>x.kind==='INVOICE'&&x.state==='ISSUED'&&x.issue_date<=asOf)){
      const rows=existing(t.CashVatEntries,'source_invoice_id',i.invoice_id);
      if((i.service_through??i.service_from)<cutoff){
+       const linked=opening?.source.open_items.find(x=>x.source_invoice_id===i.invoice_id);
+       if(opening&&!linked&&typeof BillingCashVatOpening_!=='undefined'&&BillingCashVatOpening_.legacyOpenGross(t,i,cutoff)===0&&
+         !t.PaymentAllocations.some(a=>a.invoice_id===i.invoice_id&&t.Payments.some(pm=>pm.payment_id===a.payment_id&&pm.booking_date>=cutoff&&pm.booking_date<=asOf))&&
+         !t.CreditNotes.some(l=>l.original_invoice_id===i.invoice_id&&t.Invoices.some(c=>c.invoice_id===l.credit_invoice_id&&c.state==='ISSUED'&&c.issue_date>=cutoff&&c.issue_date<=asOf)))continue;
+
+       if(linked){
+         if(t.CreditNotes.some(l=>l.original_invoice_id===i.invoice_id&&t.Invoices.some(c=>c.invoice_id===l.credit_invoice_id&&c.state==='ISSUED'&&c.issue_date>=cutoff&&c.issue_date<=asOf)))add('LEGACY_CREDIT_REVIEW',i.invoice_id);
+         const pending=t.PaymentAllocations.filter(a=>a.invoice_id===i.invoice_id&&t.Payments.some(pm=>pm.payment_id===a.payment_id&&pm.booking_date>=cutoff&&pm.booking_date<=asOf));
+         if(pending.some(a=>!openingSettlements.some(x=>x.proposal_json.allocation_id===a.allocation_id)))add('LEGACY_SETTLEMENT_UNPOSTED',i.invoice_id);
+         continue;
+       }
        const cut=(t.CashVatExceptionEvidence||[]).find(x=>x.invoice_id===i.invoice_id&&x.evidence_kind==='CUTOVER');
        if(!cut){add('LEGACY_OPENING_UNVERIFIED',i.invoice_id);continue;}
        try{const r=verifyCutover(cut,i);priorOpenings.push({invoice_id:i.invoice_id,prior_period:r.payload_json.prior_period,reported_vat_cents:r.payload_json.reported_vat_cents,open_gross_cents:r.payload_json.open_gross_cents});manifest.push(['cutover',r.evidence_id,r.fingerprint]);}
@@ -90,7 +117,7 @@ const BillingCashVatReconciliation_=(()=>{
      try{
        const allocations=t.PaymentAllocations.filter(x=>x.payment_id===pm.payment_id);
        const allocated=allocations.reduce((n,a)=>safe(n+a.amount_cents),0);
-       const posted=allocations.filter(a=>sales.some(r=>r.event_id==='allocation:'+a.allocation_id&&r.source_invoice_id===a.invoice_id)).reduce((n,a)=>safe(n+a.amount_cents),0);
+       const posted=allocations.filter(a=>(sales.some(r=>r.event_id==='allocation:'+a.allocation_id&&r.source_invoice_id===a.invoice_id)||openingSettlements.some(r=>r.proposal_json.allocation_id===a.allocation_id&&r.proposal_json.source_invoice_id===a.invoice_id))).reduce((n,a)=>safe(n+a.amount_cents),0);
        if(allocated!==pm.amount_cents)add('UNMATCHED_BANK_AMOUNT',pm.payment_id);
        if(posted!==allocated)add('ALLOCATION_NOT_APPROVED',pm.payment_id);
        const row=verifyBank(pm);if(!row)add('BANK_ENTRY_UNPOSTED',pm.payment_id);else{bank.push(row);note('bank',[row]);}
@@ -121,16 +148,26 @@ const BillingCashVatReconciliation_=(()=>{
    }
    const balance=(rs,role,sign)=>rs.flatMap(r=>r.proposal_json.lines).filter(l=>l.role===role).reduce((n,l)=>safe(n+sign*(l.credit_cents-l.debit_cents)),0);
    const current=rs=>rs.filter(r=>r.accounting_date>=b.start&&r.accounting_date<b.end);
-   const opening=rs=>rs.filter(r=>r.accounting_date<b.start),deltas=(rs,role,sign)=>({opening_cents:balance(opening(rs),role,sign),movement_cents:balance(current(rs),role,sign),closing_cents:balance(rs,role,sign)});
+   const beforePeriod=rs=>rs.filter(r=>r.accounting_date<b.start),deltas=(rs,role,sign)=>({opening_cents:balance(beforePeriod(rs),role,sign),movement_cents:balance(current(rs),role,sign),closing_cents:balance(rs,role,sign)});
    const output=balance(current(sales),'output_vat',1),input=balance(current(ap),'deductible_input_vat',-1),deferredOutput=deltas(sales,'deferred_output_vat',1),deferredInput=deltas(ap,'deferred_input_vat',-1);
    const bankMovement=Object.fromEntries([...new Set(Object.values(policy.journal_bank_accounts||{}))].sort().map(code=>[code,
-     current([...sales,...ap,...bank]).flatMap(r=>r.proposal_json.lines).filter(l=>l.role==='bank'&&l.account_code===code).reduce((n,l)=>safe(n+l.debit_cents-l.credit_cents),0)]));
+     current([...sales,...ap,...bank,...openingSettlements]).flatMap(r=>r.proposal_json.lines).filter(l=>l.role==='bank'&&l.account_code===code).reduce((n,l)=>safe(n+l.debit_cents-l.credit_cents),0)]));
    const statement=register?.bank_statement?.accounts;
    if(!Array.isArray(statement)||statement.length!==Object.keys(bankMovement).length||new Set(statement.map(x=>x.account_code)).size!==statement.length||
      statement.some(x=>!Object.prototype.hasOwnProperty.call(bankMovement,x.account_code)||![x.opening_cents,x.closing_cents,x.net_movement_cents].every(Number.isSafeInteger)||
        x.closing_cents-x.opening_cents!==x.net_movement_cents||x.net_movement_cents!==bankMovement[x.account_code]))add('BANK_STATEMENT_MOVEMENT_MISMATCH',period_id);
-   else manifest.push(['bank-statement-accounts',hash(canonical(statement))]);
-   const clearing=safe(balance(bank,'bank_clearing',1)+balance(sales,'bank_clearing',1));
+   else{
+     manifest.push(['bank-statement-accounts',hash(canonical(statement))]);
+     if(opening){
+       const prior=openingRows=>openingRows.filter(x=>x.accounting_date<b.start),all=[...sales,...ap,...bank,...openingSettlements];
+       for(const st of statement){
+         const bankKey=Object.keys(policy.journal_bank_accounts).find(k=>policy.journal_bank_accounts[k]===st.account_code),initial=opening.source.bank_balances.find(x=>x.external_account_key===bankKey);
+         const before=prior(all).flatMap(r=>r.proposal_json.lines).filter(l=>l.role==='bank'&&l.account_code===st.account_code).reduce((n,l)=>safe(n+l.debit_cents-l.credit_cents),0);
+         if(!initial||st.opening_cents!==safe(initial.statement_balance_cents+before))add('BANK_OPENING_BALANCE_MISMATCH',st.account_code);
+       }
+     }
+   }
+   const clearing=safe(balance(bank,'bank_clearing',1)+balance(sales,'bank_clearing',1)+balance(openingSettlements,'bank_clearing',1));
    if(clearing!==0)add('BANK_CLEARING_BALANCE_NONZERO',period_id);
    if(deferredOutput.closing_cents<0||deferredInput.closing_cents<0)add('DEFERRED_VAT_NEGATIVE',period_id);
    blockers.sort((a,b)=>a.code.localeCompare(b.code)||String(a.source_id).localeCompare(String(b.source_id)));
@@ -139,7 +176,16 @@ const BillingCashVatReconciliation_=(()=>{
      period_id,period_start:b.start,period_end_exclusive:b.end,as_of:asOf,period_locks:locks,
      output_vat_cents:output,deductible_input_vat_cents:input,net_vat_cents:safe(output-input),deferred_output_vat:deferredOutput,deferred_input_vat:deferredInput,
      prior_reported_opening_vat_cents:priorOpenings.reduce((n,r)=>safe(n+r.reported_vat_cents),0),prior_reported_opening_count:priorOpenings.length,
-     bank_clearing_net_credit_cents:clearing,bank_movement_cents:Object.values(bankMovement).reduce((n,v)=>safe(n+v),0),posted_counts:{sales:current(sales).length,purchases:current(ap).length,bank:current(bank).length},
+     ...(opening||policy.opening_register_required===true?{
+       prior_deducted_opening_vat_cents:opening?opening.source.open_items.filter(x=>x.kind==='AP').reduce((n,x)=>safe(n+x.open_vat_cents),0):0,
+       prior_deducted_opening_count:opening?opening.source.open_items.filter(x=>x.kind==='AP').length:0,
+       opening_trial_balance:opening?{opening_id:opening.register.opening_id,total_debit_cents:opening.opening_entry.total_debit_cents,total_credit_cents:opening.opening_entry.total_credit_cents,
+         receivables_opening_cents:opening.source.open_items.filter(x=>x.kind==='AR').reduce((n,x)=>safe(n+x.open_gross_cents),0),payables_opening_cents:opening.source.open_items.filter(x=>x.kind==='AP').reduce((n,x)=>safe(n+x.open_gross_cents),0),
+         legacy_receivables_remaining_cents:opening.source.open_items.filter(x=>x.kind==='AR').reduce((n,x)=>safe(n+x.open_gross_cents-openingSettlements.filter(s=>s.item_key===x.item_key).reduce((a,s)=>safe(a+s.proposal_json.amount_cents),0)),0),
+         legacy_payables_remaining_cents:opening.source.open_items.filter(x=>x.kind==='AP').reduce((n,x)=>safe(n+x.open_gross_cents-openingSettlements.filter(s=>s.item_key===x.item_key).reduce((a,s)=>safe(a+s.proposal_json.amount_cents),0)),0),
+         bank_opening_cents:opening.source.bank_balances.reduce((n,x)=>safe(n+x.statement_balance_cents),0),
+         prior_tax_control_balances:opening.source.tax_opening_balances,prior_tax_control_net_credit_cents:safe(opening.source.tax_opening_balances.output_vat_net_credit_cents-opening.source.tax_opening_balances.deductible_input_vat_net_debit_cents),vat_effect_cents:0}:null}:{}),
+     bank_clearing_net_credit_cents:clearing,bank_movement_cents:Object.values(bankMovement).reduce((n,v)=>safe(n+v),0),posted_counts:{sales:current(sales).length,purchases:current(ap).length,bank:current(bank).length,...(opening||policy.opening_register_required===true?{opening_settlements:current(openingSettlements).length}:{})},
      statutory_turnover:tr,amounts_complete:blockers.length===0,review_status:blockers.length?'BLOCKED':'READY_FOR_OWNER_REVIEW',blocker_count:blockers.length,blockers:blockers.slice(0,100),warnings,
      source_manifest_hash:hash(canonical(manifest)),blocker_manifest_hash:hash(canonical(blockers))};
    return {...body,fingerprint:hash(canonical(body))};
