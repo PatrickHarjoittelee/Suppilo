@@ -1506,7 +1506,7 @@
 // Nostetaan tätä joka kerta kun crm.html muuttuu — helpottaa sen
 // tarkistamista onko selaimessa uusin versio vai vanha välimuistiin
 // jäänyt kopio. Näkyy kirjautumisruudussa ja Asetuksissa.
-const BUILD_ID = '2026-12-29.1';
+const BUILD_ID = '2026-12-29.2';
 applyDashboardThemeAttr();
 document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('.build-marker-text').forEach(el => el.textContent = 'Versio: '+BUILD_ID);
@@ -1747,6 +1747,7 @@ function ensureSuppiloHistoryGuard() {
 function login()  { tokenClient.requestAccessToken({ prompt: '' }); }
 function logout() {
   closeUserMenu();
+  if(typeof suppiloNativeFinance!=='undefined')suppiloNativeFinance.logout();
   localStorage.removeItem('suppilo.sessionActive');
   // Sovelluksessa MSAL:n välimuisti on localStorage (säilyy sovelluksen uudelleenkäynnistyksen
   // yli) — se on tyhjennettävä uloskirjautuessa, ettei seuraava CRM-käyttäjä pääse edellisen
@@ -7970,6 +7971,8 @@ async function renderReskontra() {
   const seq=++reskontraRenderSeq;
   const prodUrl=billingProdConsoleUrl();
   const prodLinkHtml=renderReskontraProdEntry(prodUrl);
+  // Native TEST finance keeps its own authenticated client and never links real CRM accounts to TEST.
+  if(typeof suppiloNativeFinance!=='undefined'){suppiloNativeFinance.render(el,prodLinkHtml);return;}
   if (typeof billingClient==='undefined') {
     el.innerHTML=prodLinkHtml;
     return;
@@ -12833,7 +12836,11 @@ async function saveGlobalTask() {
      yllä: tavallinen script pääsovelluksen jälkeen, ei iframeä/moduulia.
      billingClient ei oletuksena kytke mockia eikä oikeaa palvelua.
      Oikea autentikoitu TEST-yhteys valmistellaan erikseen (#203). -->
-<script src="billing/client/billingClient.js?v=2026-12-28.7"></script>
+<script src="billing/client/billingClient.js?v=2026-12-29.1"></script>
+<script src="billing/client/billingGatewayConfig.js?v=2026-12-29.1"></script>
+<script src="billing/client/billingGatewayTransport.js?v=2026-12-29.1"></script>
+<script src="billing/client/nativeFinanceConsole.generated.js?v=2026-12-29.1"></script>
+<script src="billing/client/nativeFinance.js?v=2026-12-29.1"></script>
 
 </body>
 </html>
