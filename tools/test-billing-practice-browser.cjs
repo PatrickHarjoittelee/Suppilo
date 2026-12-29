@@ -19,7 +19,7 @@ const root=path.join(__dirname,'../billing/practice');
  await page.getByRole('button',{name:'Ostolaskut',exact:true}).click();await page.locator('#purchase').click();await page.getByText('TEST-ostotosite tallennettu.',{exact:false}).waitFor();
  await page.getByRole('button',{name:'Hyväksy TEST-kirjaus',exact:true}).click();await page.getByText('TEST-ostokirjaus hyväksytty.',{exact:true}).waitFor();
  await page.getByRole('button',{name:'Kirjanpito',exact:true}).click();await page.locator('#daybook table').waitFor();
- await page.reload();await page.getByRole('button',{name:'Ostolaskut',exact:true}).click();assert.equal(await page.locator('#purchaseList button').count(),1);
+ await page.reload();await page.getByText('Harjoitusjakso valmis.',{exact:false}).waitFor();await page.getByRole('button',{name:'Ostolaskut',exact:true}).click();await page.locator('#purchaseList button').first().waitFor();assert.equal(await page.locator('#purchaseList button').count(),1);
  await page.locator('#reset').click();await page.getByText('Harjoitusjakso nollattu.',{exact:true}).waitFor();assert.equal(await page.locator('#purchaseList button').count(),0);
  assert.ok(requests.every(u=>u.startsWith(origin+'/')),requests.join('\n'));assert.deepEqual(errors,[]);await page.close();
  }
