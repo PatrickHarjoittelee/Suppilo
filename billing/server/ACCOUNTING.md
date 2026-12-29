@@ -52,10 +52,11 @@ TEST: 10000 senttiä netto, 2550 ALV, 12550 saatava; osahyvitys 40 % ja loppuhyv
 60 % tuottavat vastakkaiset, tasapainoiset rivit. Kirjaus ei muokkaa laskun
 summaa tai reskontrasaldoa; reskontra laskee hyvitysten vaikutuksen kuten ennen.
 
-## Toinen osa: hyväksytty pääkirjatapahtuma, vain TEST
+## Toinen osa: hyväksytty TEST-pääkirjatapahtuma (aikaisempi vaihe)
 
-`accounting.approveSalesProposal` on nimenomaisesti vain eristetyn TESTin
-kirjanpitäjälle, ei tuotantokäyttöön. Parametrit ovat ehdotuksen samat
+Tässä aikaisemmassa vaiheessa `accounting.approveSalesProposal` oli rajattu
+eristetyn TESTin kirjanpitäjälle; tuotannon nykyinen erillinen käyttöönottopolku
+on dokumentoitu alempana. Parametrit ovat ehdotuksen samat
 `invoice_id, accounting_date, period_id` sekä `fingerprint, confirm_post: true,
 review_reason`. Palvelin muodostaa ehdotuksen uudestaan lukon sisällä, ei
 luota selaimen riveihin. Muuttunut sormenjälki tai lukittu kausi estää viennin.
@@ -85,9 +86,9 @@ jos sormenjälki täsmää. Eri ehdotus samalle lähteelle estetään.
 5. Sulje testilippu, kun testi on valmis. Säilytä testihistoria. V1-taulut,
    myös vanha tuotantotyökirja, eivät vaadi siirtymää tämän koodin takia.
 
-Tuotannon hyväksyntä, tilikausikohtainen tilikartta, avaussaldot,
-oikaisut, pääkirjaraportti, tiliöinnin UI, tositenumerointi ja tuotannon
-seurantamalli tehdään erillisellä hyväksytyllä käyttöönotolla. Älä kopioi
+Tuotannon käyttöönotto edellyttää alla kuvattua tilikausikohtaista tilikarttaa,
+ja avaussaldot, oikaisut, täysi pääkirjaraportti ja tositenumerointi ovat
+erillisiä työvaiheita. Älä kopioi
 TEST-tietoja tuotantoon. Myyntituotto lasketaan nettotilin kreditistä
 vähennettynä debetillä samassa kirjanpitokaudessa, ei brutosta tai ALV:sta.
 
@@ -171,3 +172,100 @@ välein (n. 128 s odotusta, palveluaika lisäksi). Odotus ei pidä skriptilukkoa
 Tämä pienentää Sheetsin lukukiintiöpiikkiä mutta muiden rinnakkaisten
 lukijoiden takia ei takaa kiintiötä. Valmiiden kolmen kirjauksen palautus
 käyttää yllä kuvattua lyhyttä palautuspolkua, ei koko hidastettua ajoa.
+
+## Tuotannon hallittu myyntikirjanpito (#232, seuraava vaihe)
+
+Koodi tukee nyt myös todellista, kirjanpitäjän nimenomaisesti hyväksymää
+myyntikirjausta, mutta **oletuksena pois päältä**. Pelkkä koodin julkaisu ei
+kirjaa laskuja eikä muuta nykyistä laskunumerointia. Ei tuotantolähteitä,
+tilikoodeja tai yrityskohtaisia asetuksia repossa.
+
+### Yksityinen käyttöönotto
+
+1. Varmista omistajan yksityinen PROD-työkirja ja varmuuskopio. Aseta
+   Script Property `BILLING_PROD_JOURNAL_SETUP_ENABLED=true`, suorita
+   editorissa `setupBillingJournalProduction`. Se tarkistaa olemassa olevien
+   v1-taulujen rakenteen, lisää vain puuttuvan JournalEntries-taulun yhdellä
+   batchUpdate-kutsulla ja sulkee kertaluvan. Uusinta ei poista tai muuta
+   tietoja, laskunumeroita, asetuksia eikä luo kirjausta.
+2. Vain kirjanpitäjän vahvistama yrityksen nykyinen tilikartta ja tilikausi
+   lisätään suojattuun Settings-tauluun. Avaussaldot ovat erillinen käyttöönotto.
+   Alla oleva kaavio on **synteettinen**, ei Sparan tilikartta. Älä kopioi
+   näitä arvoja tuotantoon.
+
+```json
+{
+  "enabled": true,
+  "mapping_verified": true,
+  "environment": "PROD",
+  "basis": "INVOICE",
+  "chart_id": "SYNTHETIC-CHART",
+  "fiscal_year_id": "2027",
+  "fiscal_year_start": "2027-01-01",
+  "fiscal_year_end_exclusive": "2028-01-01",
+  "accounts": {"receivables": "9001", "sales_income": "9002", "output_vat": "9003"},
+  "chart_accounts": [
+    {"code": "9001", "name": "Synthetic receivables", "active": true},
+    {"code": "9002", "name": "Synthetic sales", "active": true},
+    {"code": "9003", "name": "Synthetic output VAT", "active": true}
+  ],
+  "periods": [
+    {"period_id": "2027-01", "starts_on": "2027-01-01", "ends_before": "2027-02-01", "status": "OPEN"}
+  ],
+  "vat_period_mode": "MONTHLY",
+  "vat_periods": [
+    {"period_id": "2027-01", "starts_on": "2027-01-01", "ends_before": "2027-02-01", "status": "OPEN"}
+  ]
+}
+```
+
+Asetuksen avain on `accounting_sales_v1`. Sisällytä vahvistettu koko
+tilikartta (enintään 500 tiliä) ja kaikki käytössä olevat kuukaudet
+tilikauden sisällä. Verokausien tunnus on kalenterikuukausi YYYY-MM.
+Kaikki kolme tiliöintitiliä on löydyttävä aktiivisina ja eri koodeilla
+tilikartasta. Lukittu, puuttuva, päällekkäinen tai päivää vastaamaton kausi
+estää kirjauksen. Pidä historialliset kaudet ja tilikarttaviitteet ennallaan.
+3. Tarkista erikseen `BILLING_PROD_EARLIEST_ISSUE_DATE` (2027-01-01).
+   Vahvista tilikartta, tilikausi, soveltuva laskuperuste ja kaudet ennen
+   kuin asetat **erillisen Settings-rivin** `accounting_journal_prod_enabled=true`.
+   Sen puuttuessa kirjaus ei onnistu. Todellista hyväksyntäpolkua ei ajeta
+   kokeeksi tuotannossa. Pelkkä laskun vahvistaminen ei tee pääkirjavientiä;
+   kirjanpitäjän hyväksyntä on aina erillinen teko.
+
+### Palvelusopimus
+
+- `accounting.journalConfig {}` → `enabled,chart_id,fiscal_year_id,periods,
+  vat_period_mode,vat_periods`. Kirjoitusvalmius edellyttää tilikarttaa,
+  JournalEntries-taulua ja ympäristökohtaista kirjauslippua.
+- `accounting.salesProposal {invoice_id,accounting_date,period_id,vat_date,vat_period_id}`
+  → ehdotus ja fingerprint. Kaikki päivät ja kaudet valitaan nimenomaisesti;
+  palvelin tarkistaa avoimet kaudet, 2027 aloituksen ja sen, ettei kirjaus- tai
+  ALV-päivä ole tulevaisuudessa. Poikkeamat lasku-/palvelupäivästä näkyvät
+  tarkistusperusteina. Vain tämän vaiheen tavallinen kotimaan EUR 25,5 %
+  laskuperusteinen myynti ja siihen liittyvät hyvitykset ovat tuettuja.
+- `accounting.approveSalesProposal` saa edelliset parametrit sekä
+  `fingerprint,confirm_post:true,review_reason` → `{journal,duplicate}`.
+  Sama lähdetosite kirjataan kerran. Muuttunut ehdotus, väärä linkki tai
+  alkuperäisen tilikoodin muutos estyy; myöhemmät oikaisut ovat uusia
+  jäljitettäviä tositteita. Kirjanpitäjän hyväksyntä tallentuu auditin kanssa
+  atomisesti. Tuotannon tila `POSTED`, testin `POSTED_TEST`.
+- `accounting.journalList {fiscal_year_id,period_id?,cursor?,limit?}` →
+  `items,next_cursor`. Palauttaa oman ympäristön hyväksytyt kirjausrivit.
+- `accounting.salesJournalSummary {fiscal_year_id,period_id,vat_period_id}` →
+  erikseen valitun kirjanpitokauden nettopohjainen myyntituotto ja saatavien
+  debet-netto, sekä valitun ALV-kauden myynnin ALV-tilin saldo. Laskenta käyttää
+  vain hyväksyttyjä `POSTED`-kirjauksia tuotannossa, ei laskujen bruttosummia,
+  luonnoksia tai `POSTED_TEST`-rivejä. Hyvitykset kääntävät summat; eri kaudet
+  pysyvät erillään. Jos aiemman hyväksytyn kirjauksen kausi puuttuu tai
+  sisältötiiviste ei täsmää, raportti keskeytetään eikä palauteta osittaista
+  summaa. `scope:'POSTED_SALES_ONLY',official_vat_return:false`.
+
+Kirjanpitokausi ei automaattisesti määrää ALV-kautta. Raportti on **myynnin
+ALV-tilin otos**, ei maksettavan ALV:n tai viranomaisilmoituksen laskelma:
+ostot, vähennykset, oikaisut ja muut verotapahtumat eivät vielä sisälly.
+Samoin myyntituotto on tämän myyntikirjausmoottorin tuotto, ei täydellinen
+tuloslaskelma. Ei maksuperusteisia erityistilanteita, ulkomaanmyyntiä,
+muita verokantoja, viranomaislähetystä tai automatisoitua maksua.
+
+Säilytä vanha synteettinen TEST-ketju: ennen tätä versiota luodut TEST-rivit
+eivät edellyttäneet erillistä ALV-päivää. Ne eivät päädy PROD-raporttiin.

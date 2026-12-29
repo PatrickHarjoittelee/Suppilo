@@ -38,7 +38,7 @@ function setup(){
   function metadata(id){const b=book(id);return {spreadsheetId:id,properties:{title:b.title},sheets:b.sheets.map(({rows,...properties})=>({properties:clone(properties)}))};}
   function values(id,query){const b=book(id),name=query.match(/^'([^']+)'/)?.[1]||query.split('!')[0];const s=b.sheets.find(x=>x.title===name);assert.ok(s,'missing sheet '+name);return {range:query,values:matrixRows(s.rows)};}
   function batch(data,id){
-    assert.equal(id,'BILL-TEST','CRM and production are read-only');assert.ok(held,'every storage mutation must hold script lock');
+    assert.ok(['BILL-TEST','BILL-PROD-SYNTHETIC'].includes(id),'only isolated synthetic billing mocks may be written');assert.ok(held,'every storage mutation must hold script lock');
     const proposed=clone(book(id));++writes;
     if(writes===failAt&&!failAfter)throw Error('emulated failure before atomic commit');
     for(const req of data.requests){
@@ -61,6 +61,7 @@ function setup(){
   class FixedDate extends Date{constructor(...a){super(...(a.length?a:[now+'T10:00:00Z']));}static now(){return new Date(now+'T10:00:00Z').valueOf();}}
   const enumeration=list=>{let i=0;return {hasNext:()=>i<list.length,next:()=>list[i++]};};
   const digest=bytes=>Array.from(crypto.createHash('sha256').update(typeof bytes==='string'?bytes:Buffer.from(bytes)).digest());
+  const privateObject={getOwner:()=>({getEmail:()=>owner}),getSharingAccess:()=> 'PRIVATE',getEditors:()=>[],getViewers:()=>[]};
   const mockFolder={getName:()=> 'SUPPILO BILLING ARCHIVE TEST',getFilesByName:name=>enumeration([...files.values()].filter(f=>f.name===name)),createFile:blob=>{
     assert.equal(held,false,'archive I/O must be outside script lock');
     assert.match(blob.name,/^suppilo-TEST-/);assert.match(blob.html,/TESTI/);
@@ -75,10 +76,10 @@ function setup(){
     LockService:{getScriptLock:()=>({tryLock:()=>{if(held)return false;held=true;return true;},releaseLock:()=>{assert.equal(held,true);held=false;}})},
     Sheets:{Spreadsheets:{get:(id)=>metadata(id),Values:{batchGet:(id,p)=>({valueRanges:p.ranges.map(q=>values(id,q))})},batchUpdate:batch}},
     Utilities:{sleep:ms=>{assert.equal(held,false,'sleep must not hold script lock');sleeps.push(ms);},getUuid:crypto.randomUUID,computeDigest:(_algorithm,s)=>digest(s),DigestAlgorithm:{SHA_256:'SHA_256'},Charset:{UTF_8:'UTF-8'},formatDate:(_date,zone,format)=>{assert.equal(zone,'Europe/Helsinki');assert.equal(format,'yyyy-MM-dd');return now;},newBlob:html=>blob(html)},
-    DriveApp:{getFolderById:id=>{assert.equal(id,'TEST-ARCHIVE');return mockFolder;}},
+    DriveApp:{Access:{PRIVATE:'PRIVATE'},getFolderById:id=>{if(id==='SYNTHETIC-PROD-ARCHIVE')return {...privateObject,getName:()=> 'SUPPILO BILLING ARCHIVE PROD'};assert.equal(id,'TEST-ARCHIVE');return mockFolder;},getFileById:id=>{assert.equal(id,'BILL-PROD-SYNTHETIC');return privateObject;}},
     GmailApp:{sendEmail:()=>assert.fail('no real mail')},MailApp:{sendEmail:()=>assert.fail('no real mail')}
   });
-  const api=vm.runInContext(script+'\n;({rpc:billingRpc,setup:setupBillingTest_,read:billingReadTables_,smoke:runBillingSmokeTest_,manualSmoke:runBillingSmokeTest,journalSetup:setupBillingJournalTest,journalSmoke:runBillingJournalSmokeTest,journalRecovery:recoverBillingJournalSmokeTest})',context);
+  const api=vm.runInContext(script+'\n;({rpc:billingRpc,setup:setupBillingTest_,read:billingReadTables_,smoke:runBillingSmokeTest_,manualSmoke:runBillingSmokeTest,journalSetup:setupBillingJournalTest,journalSmoke:runBillingJournalSmokeTest,journalRecovery:recoverBillingJournalSmokeTest,journalProductionSetup:setupBillingJournalProduction})',context);
   function rpc(method,params,request_id=crypto.randomUUID()){return clone(api.rpc({method,params,request_id,api_version:1}));}
   function ok(...args){const r=rpc(...args);assert.equal(r.ok,true,JSON.stringify(r));return r.data;}
   function tables(){return clone(api.read('BILL-TEST',metadata('BILL-TEST').sheets.map(s=>s.properties)));}
@@ -420,4 +421,22 @@ test('#232 recovery duplicate write lost response is disarmed and exact saved re
  s.props.BILLING_TEST_JOURNAL_RECOVERY_ENABLED='true';
  const r=clone(s.api.journalRecovery());assert.equal(r.journal_gate_disabled,true);assert.equal(r.prior_smoke_verified,false);
  assert.equal(s.tables().JournalEntries.length,3);assert.equal(s.tables().Invoices.length,3);
+});
+
+test('#232 optional synthetic PROD journal migration is one-shot and additive, preserves invoice sequence and history',()=>{
+ const s=setup();s.api.setup();const initial=s.snapshot();
+ const target=clone(initial);target.title='SUPPILO BILLING PROD';s.books.set('BILL-PROD-SYNTHETIC',target);
+ s.books.set('CRM-PROD-SYNTHETIC',{title:'CUSTOM SYNTHETIC PROD CRM',sheets:clone(s.crmBefore)});
+ Object.assign(s.props,{BILLING_ENVIRONMENT:'PROD',BILLING_PROD_MANUAL_ENABLED:'true',BILLING_PROD_TEST_VERIFIED:'true',
+  BILLING_PROD_SHEET_ID:'BILL-PROD-SYNTHETIC',CRM_PRODUCTION_SHEET_ID:'CRM-PROD-SYNTHETIC',BILLING_PROD_OWNER:owner,
+  BILLING_PROD_CRM_TITLE:'CUSTOM SYNTHETIC PROD CRM',BILLING_PROD_ARCHIVE_FOLDER_ID:'SYNTHETIC-PROD-ARCHIVE',BILLING_PROD_EARLIEST_ISSUE_DATE:'2027-01-01'});
+ assert.throws(()=>s.api.journalProductionSetup(),/Vain omistajan luvitettu siirtymä/);
+ s.props.BILLING_PROD_JOURNAL_SETUP_ENABLED='true';
+ s.fail(1,true);assert.throws(()=>s.api.journalProductionSetup(),/emulated response lost/);
+ assert.equal(s.props.BILLING_PROD_JOURNAL_SETUP_ENABLED,'false');
+ const after=s.books.get('BILL-PROD-SYNTHETIC');assert.equal(after.sheets.length,target.sheets.length+1);
+ assert.deepEqual(after.sheets.slice(0,target.sheets.length),target.sheets);
+ const count=s.writes;s.props.BILLING_PROD_JOURNAL_SETUP_ENABLED='true';s.api.journalProductionSetup();
+ assert.equal(s.writes,count);assert.equal(s.props.BILLING_PROD_JOURNAL_SETUP_ENABLED,'false');
+ assert.deepEqual(s.snapshot(),initial);
 });

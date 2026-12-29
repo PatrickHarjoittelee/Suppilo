@@ -211,3 +211,89 @@ test('journal requires prior original, respects month boundaries and has no PROD
  assert.equal(s.rpc('accounting.approveSalesProposal',cp).error.code,'NOT_READY');
  assert.equal(s.tables.JournalEntries.length,2);
 });
+
+const prodChart={enabled:true,mapping_verified:true,environment:'PROD',basis:'INVOICE',chart_id:'SYNTHETIC-CHART',fiscal_year_id:'SYNTHETIC-2027',
+ fiscal_year_start:'2027-01-01',fiscal_year_end_exclusive:'2028-01-01',
+ accounts:{receivables:'9001',sales_income:'9002',output_vat:'9003'},
+ chart_accounts:[{code:'9001',name:'Synthetic receivables',active:true},{code:'9002',name:'Synthetic sales',active:true},{code:'9003',name:'Synthetic output VAT',active:true}],
+ periods:[{period_id:'JAN',starts_on:'2027-01-01',ends_before:'2027-02-01',status:'OPEN'},{period_id:'FEB',starts_on:'2027-02-01',ends_before:'2027-03-01',status:'OPEN'}],
+ vat_period_mode:'MONTHLY',vat_periods:[{period_id:'2027-01',starts_on:'2027-01-01',ends_before:'2027-02-01',status:'OPEN'},{period_id:'2027-02',starts_on:'2027-02-01',ends_before:'2027-03-01',status:'OPEN'}]};
+function syntheticProd(){
+ const s=setup();let now='2027-01-31';const set=(key,v)=>{const a=s.tables.Settings.find(x=>x.key===key);if(a)a.value_json=clone(v);else s.tables.Settings.push({key,value_json:clone(v),version:1});};
+ set('environment','PROD');set('manual_pdf_enabled',true);set('next_invoice_number',123456789);set('invoice_prefix','SP-SYN');
+ const bban='00000000000000',check=String(98-Number(BigInt(bban+'151800')%97n)).padStart(2,'0');
+ set('seller',{...seller,tax_id:'1234567-1',vat_id:'FI12345671',iban:'FI'+check+bban,bic:'TESTFIHH'});
+ s.a.y_tunnus='7654321-2';s.e.mode='PROD';s.e.owner=s.e.actor;s.e.earliestIssueDate='2027-01-01';s.e.today=()=>now;s.e.now=()=>now+'T10:00:00Z';
+ return {...s,set,date:v=>now=v,get tables(){return s.tables;}};
+}
+const prodParams=(i,accounting_date='2027-01-31',period_id='JAN',vat_date='2027-01-31',vat_period_id='2027-01')=>({invoice_id:i.invoice.invoice_id,accounting_date,period_id,vat_date,vat_period_id});
+const approval=(s,p)=>{const q=s.ok('accounting.salesProposal',p);return {...p,fingerprint:q.fingerprint,confirm_post:true,review_reason:'Synthetic accountant verified accounting and VAT periods'};};
+test('synthetic PROD sales posting requires enabled private chart and explicit separate monthly VAT period',()=>{
+ const s=syntheticProd(),i=s.issue(s.draft([{...line,unit_net_cents:10000}]));
+ const params=prodParams(i);
+ assert.equal(s.ok('accounting.journalConfig',{}).enabled,false);
+ assert.equal(s.rpc('accounting.approveSalesProposal',{...params,confirm_post:true}).error.code,'NOT_READY');
+ assert.equal(s.rpc('accounting.salesProposal',params).error.code,'NOT_READY');
+ s.set('accounting_sales_v1',prodChart);
+ assert.equal(s.ok('accounting.journalConfig',{}).enabled,false);
+ assert.equal(s.rpc('accounting.salesProposal',{...params,vat_date:undefined}).error.code,'VALIDATION');
+ s.tables.JournalEntries=[];s.set('accounting_journal_prod_enabled',true);
+ assert.equal(s.ok('accounting.journalConfig',{}).enabled,true);
+ const cfg=()=>s.tables.Settings.find(x=>x.key==='accounting_sales_v1').value_json;
+ cfg().accounts.output_vat='NOT-IN-CHART';assert.equal(s.rpc('accounting.salesProposal',params).error.code,'VALIDATION');
+ cfg().accounts.output_vat='9003';
+ cfg().vat_periods[0].status='LOCKED';assert.equal(s.rpc('accounting.salesProposal',params).error.code,'CONFLICT');cfg().vat_periods[0].status='OPEN';
+ assert.equal(s.rpc('accounting.salesProposal',{...params,vat_period_id:'2027-02'}).error.code,'CONFLICT');
+ assert.equal(s.rpc('accounting.salesProposal',{...params,accounting_date:'2026-12-31'}).error.code,'CONFLICT');
+ assert.equal(s.rpc('accounting.salesProposal',{...params,vat_date:'2027-02-01',vat_period_id:'2027-02'}).error.code,'VALIDATION');
+ const a=approval(s,params);assert.equal(s.rpc('accounting.approveSalesProposal',{...a,review_reason:''}).error.code,'VALIDATION');
+ assert.equal(s.rpc('accounting.approveSalesProposal',{...a,confirm_post:false}).error.code,'VALIDATION');
+ const rid=crypto.randomUUID();s.fail(1,true);
+ assert.equal(s.rpc('accounting.approveSalesProposal',a,rid).error.code,'UNKNOWN_OUTCOME');
+ const j=s.ok('accounting.approveSalesProposal',a,rid);assert.equal(j.journal.status,'POSTED');
+ assert.equal(s.ok('accounting.approveSalesProposal',a).duplicate,true);assert.equal(s.tables.JournalEntries.length,1);
+ assert.equal(s.tables.AuditLog.filter(x=>x.action==='POST').length,1);
+ assert.equal(s.ok('accounting.journalList',{fiscal_year_id:'SYNTHETIC-2027'}).items.length,1);
+ assert.equal(s.ok('accounting.salesJournalSummary',{fiscal_year_id:'SYNTHETIC-2027',period_id:'JAN',vat_period_id:'2027-01'}).output_vat_cents,2550);
+ s.tables.BillingAccess.find(x=>x.role==='accountant').scope_json={account_ids:['OTHER']};
+ assert.equal(s.rpc('accounting.journalList',{fiscal_year_id:'SYNTHETIC-2027'}).error.code,'FORBIDDEN');
+});
+test('synthetic PROD credit posts to approved different VAT period without silently changing accounting period',()=>{
+ const s=syntheticProd();s.set('accounting_sales_v1',prodChart);s.set('accounting_journal_prod_enabled',true);s.tables.JournalEntries=[];
+ const i=s.issue(s.draft([{...line,unit_net_cents:10000}]));
+ s.ok('accounting.approveSalesProposal',approval(s,prodParams(i)));
+ s.date('2027-02-01');
+ const credit=amount=>s.issue(s.ok('invoices.creditDraft',{original_invoice_id:i.invoice.invoice_id,rows:[{original_row_id:i.rows[0].row_id,quantity_milli:1000,unit_net_cents:amount}],reason:'Synthetic credit'}));
+ const partial=credit(4000),p=prodParams(partial,'2027-02-01','FEB','2027-02-01','2027-02');
+ s.ok('accounting.approveSalesProposal',approval(s,p));
+ const report=(period_id,vat_period_id)=>s.ok('accounting.salesJournalSummary',{fiscal_year_id:'SYNTHETIC-2027',period_id,vat_period_id});
+ assert.equal(report('JAN','2027-01').net_sales_cents,10000);assert.equal(report('FEB','2027-02').net_sales_cents,-4000);
+ assert.equal(report('JAN','2027-01').output_vat_cents,2550);assert.equal(report('FEB','2027-02').output_vat_cents,-1020);
+ const last=credit(6000),different=prodParams(last,'2027-02-01','FEB','2027-01-31','2027-01');
+ const proposal=s.ok('accounting.salesProposal',different);assert.ok(proposal.review_reasons.includes('CHECK_VAT_PERIOD'));
+ s.ok('accounting.approveSalesProposal',approval(s,different));
+ assert.equal(report('FEB','2027-02').net_sales_cents,-10000);
+ assert.equal(report('JAN','2027-01').output_vat_cents,1020);assert.equal(report('FEB','2027-02').output_vat_cents,-1020);
+ assert.equal(report('JAN','2027-02').net_sales_cents,10000);assert.equal(report('JAN','2027-02').output_vat_cents,-1020);
+ assert.equal(report('JAN','2027-01').official_vat_return,false);
+ assert.equal(report('JAN','2027-01').scope,'POSTED_SALES_ONLY');
+});
+test('same-period fully credited synthetic PROD VAT and revenue net to zero, POSTED_TEST excluded',()=>{
+ const s=syntheticProd();s.set('accounting_sales_v1',prodChart);s.set('accounting_journal_prod_enabled',true);s.tables.JournalEntries=[];
+ const i=s.issue(s.draft([{...line,unit_net_cents:10000}]));
+ s.ok('accounting.approveSalesProposal',approval(s,prodParams(i)));
+ const credit=amount=>s.issue(s.ok('invoices.creditDraft',{original_invoice_id:i.invoice.invoice_id,rows:[{original_row_id:i.rows[0].row_id,quantity_milli:1000,unit_net_cents:amount}],reason:'Synthetic credit'}));
+ const report=()=>s.ok('accounting.salesJournalSummary',{fiscal_year_id:'SYNTHETIC-2027',period_id:'JAN',vat_period_id:'2027-01'});
+ s.ok('accounting.approveSalesProposal',approval(s,prodParams(credit(4000))));
+ assert.equal(report().net_sales_cents,6000);assert.equal(report().output_vat_cents,1530);
+ s.ok('accounting.approveSalesProposal',approval(s,prodParams(credit(6000))));
+ assert.equal(report().net_sales_cents,0);assert.equal(report().output_vat_cents,0);
+ assert.equal(report().receivables_net_debit_cents,0);
+ const other=s.issue(s.draft([{...line,unit_net_cents:10000}]));
+ s.ok('accounting.approveSalesProposal',approval(s,prodParams(other)));
+ s.tables.JournalEntries.find(j=>j.source_invoice_id===other.invoice.invoice_id).status='POSTED_TEST';
+ assert.equal(report().accounting_entries,3);assert.equal(report().vat_entries,3);
+ assert.equal(report().net_sales_cents,0);assert.equal(report().output_vat_cents,0);
+ s.tables.JournalEntries.find(j=>j.source_invoice_id===i.invoice.invoice_id).status='POSTED_TEST';
+ assert.equal(s.rpc('accounting.salesJournalSummary',{fiscal_year_id:'SYNTHETIC-2027',period_id:'JAN',vat_period_id:'2027-01'}).error.code,'CONFLICT');
+});
