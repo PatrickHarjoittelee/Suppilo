@@ -79,7 +79,7 @@ function setup(){
     DriveApp:{Access:{PRIVATE:'PRIVATE'},getFolderById:id=>{if(id==='SYNTHETIC-PROD-ARCHIVE')return {...privateObject,getName:()=> 'SUPPILO BILLING ARCHIVE PROD'};assert.equal(id,'TEST-ARCHIVE');return mockFolder;},getFileById:id=>{assert.equal(id,'BILL-PROD-SYNTHETIC');return privateObject;}},
     GmailApp:{sendEmail:()=>assert.fail('no real mail')},MailApp:{sendEmail:()=>assert.fail('no real mail')}
   });
-  const api=vm.runInContext(script+'\n;({rpc:billingRpc,setup:setupBillingTest_,read:billingReadTables_,smoke:runBillingSmokeTest_,manualSmoke:runBillingSmokeTest,journalSetup:setupBillingJournalTest,cashVatSetup:setupBillingCashVatTest,cashBankSetup:setupBillingCashVatBankTest,cashPurchaseSetup:setupBillingCashVatPurchasesTest,cashExceptionSetup:setupBillingCashVatExceptionTest,combinedCashSmoke:runBillingCashVatSmokeTest,closeCombinedCashSmoke:closeBillingCashVatSmokeTest,verifyCombinedCashSmoke:verifyBillingCashVatSmokeTest,journalSmoke:runBillingJournalSmokeTest,journalRecovery:recoverBillingJournalSmokeTest,journalProductionSetup:setupBillingJournalProduction})',context);
+  const api=vm.runInContext(script+'\n;({rpc:billingRpc,setup:setupBillingTest_,read:billingReadTables_,smoke:runBillingSmokeTest_,manualSmoke:runBillingSmokeTest,journalSetup:setupBillingJournalTest,cashVatSetup:setupBillingCashVatTest,cashBankSetup:setupBillingCashVatBankTest,cashPurchaseSetup:setupBillingCashVatPurchasesTest,purchaseIntakeSetup:setupBillingPurchaseIntakeTest,cashExceptionSetup:setupBillingCashVatExceptionTest,combinedCashSmoke:runBillingCashVatSmokeTest,closeCombinedCashSmoke:closeBillingCashVatSmokeTest,verifyCombinedCashSmoke:verifyBillingCashVatSmokeTest,journalSmoke:runBillingJournalSmokeTest,journalRecovery:recoverBillingJournalSmokeTest,journalProductionSetup:setupBillingJournalProduction})',context);
   function rpc(method,params,request_id=crypto.randomUUID()){return clone(api.rpc({method,params,request_id,api_version:1}));}
   function ok(...args){const r=rpc(...args);assert.equal(r.ok,true,JSON.stringify(r));return r.data;}
   function tables(){return clone(api.read('BILL-TEST',metadata('BILL-TEST').sheets.map(s=>s.properties)));}
@@ -852,4 +852,63 @@ test('#232 combined cash TEST explicit close disarms an incomplete plan without 
  s.props.BILLING_TEST_CASH_SMOKE_STEP_ENABLED='true';assert.throws(()=>s.api.combinedCashSmoke(),/nollata/);assert.equal(s.props.BILLING_TEST_CASH_SMOKE_STEP_ENABLED,'false');assert.deepEqual(s.tables(),saved);
  s.props.BILLING_ENVIRONMENT='PROD';s.props.BILLING_TEST_CASH_SMOKE_STEP_ENABLED='true';const reads=s.reads.length;
  assert.throws(()=>s.api.combinedCashSmoke(),/omistaja/);assert.equal(s.reads.length,reads);
+});
+
+test('#209/#232 persisted synthetic purchase intake converges forwarded copies and reviewed bank match while foreign VAT is quarantined',()=>{
+ const s=setup();s.api.setup();
+ const put=(key,v)=>{const rows=s.books.get('BILL-TEST').sheets.find(x=>x.title==='Settings').rows,old=rows.find(x=>x[0]===key);if(old)old[1]=JSON.stringify(v);else rows.push([key,JSON.stringify(v),1,'2027-01-31T10:00:00Z',owner]);};
+ put('purchase_intake_v1',{test_enabled:true});
+ assert.equal(s.ok('accounting.journalConfig',{}).purchase_intake_test_only,false);
+ assert.throws(()=>s.api.purchaseIntakeSetup(),/omistajan/);
+ s.props.BILLING_TEST_PURCHASE_INTAKE_SETUP_ENABLED='true';s.api.purchaseIntakeSetup();
+ assert.equal(s.props.BILLING_TEST_PURCHASE_INTAKE_SETUP_ENABLED,'false');assert.equal(s.ok('accounting.journalConfig',{}).purchase_intake_test_only,true);
+ const initial=s.snapshot();s.props.BILLING_TEST_PURCHASE_INTAKE_SETUP_ENABLED='true';s.api.purchaseIntakeSetup();assert.deepEqual(s.snapshot(),initial);
+ const evidence=(id,channel='ORIGINAL')=>({channel,evidence_id:'SYNTHETIC-'+id,evidence_sha256:crypto.createHash('sha256').update('synthetic-'+id).digest('hex')});
+ const reviewed={confirm_review:true,review_reason:'Synthetic owner reviewed supplier legal entity and actual evidence'};
+ const source={supplier_legal_key:'SYNTHETIC-SUPPLIER',supplier_country:'FI',supplier_identity_verified:true,document_number:'SYNTHETIC-DOC1',document_kind:'INVOICE',document_date:day,performance_date:day,currency:'EUR',gross_cents:12550,supplier_vat_cents:2550,reverse_charge:false,deduction:'FULL',ordinary:true,tax_lines:[{gross_cents:12550,supplier_vat_cents:2550,vat_bps:2550}]};
+ const record=(source,evidence,rid)=>s.ok('accounting.recordPurchaseIntake',{source,evidence,...reviewed},rid);
+ assert.equal(s.rpc('accounting.recordPurchaseIntake',{source:{...source,supplier_identity_verified:false},evidence:evidence('BAD'),...reviewed}).ok,false);
+ const r=record(source,evidence('ORIGINAL')),id=r.intake.intake_id;
+ assert.equal(r.intake.review_status,'READY_FOR_AP_TEST');
+ const copied=record({...source,document_number:source.document_number.toLowerCase()},evidence('FORWARDED','FORWARDED'));
+ assert.equal(copied.intake.intake_id,id);assert.equal(copied.duplicate,true);
+ assert.equal(record(source,evidence('FORWARDED','FORWARDED')).evidence_duplicate,true);
+ assert.equal(s.rpc('accounting.recordPurchaseIntake',{source:{...source,document_number:'SYNTHETIC-OTHER'},evidence:evidence('ORIGINAL'),...reviewed}).error.code,'CONFLICT');
+ assert.equal(s.rpc('accounting.recordPurchaseIntake',{source:{...source,supplier_country:'DE'},evidence:evidence('OTHER'),...reviewed}).error.code,'CONFLICT');
+ const bank={source:'SYNTHETIC',external_account_key:'SYNTHETIC-BANK',external_transaction_id:'SYNTHETIC-TX',amount_cents:5020,booking_date:day,value_date:day,reference:'SYNTHETIC-REF',...Object.fromEntries(Object.entries(evidence('BANK')).filter(([k])=>k!=='channel'))};
+ const match=(intake_id,bank,rid)=>s.ok('accounting.matchPurchaseIntakeBank',{intake_id,bank,...reviewed},rid);
+ const lost=crypto.randomUUID();s.fail(1,true);assert.equal(s.rpc('accounting.matchPurchaseIntakeBank',{intake_id:id,bank,...reviewed},lost).error.code,'UNKNOWN_OUTCOME');
+ assert.equal(match(id,bank,lost).duplicate,false);assert.equal(match(id,bank).duplicate,true);
+ assert.equal(s.ok('operations.get',{request_id:lost}).state,'COMMITTED');
+ const detail=s.ok('accounting.purchaseIntakeGet',{intake_id:id});assert.equal(detail.evidence.length,2);assert.equal(detail.bank_matches.length,1);assert.equal(detail.intake.purchase_id,null);
+ const foreign={...source,supplier_legal_key:'SYNTHETIC-EU-SAAS',supplier_country:'DE',document_number:'SYNTHETIC-SAAS',gross_cents:10000,supplier_vat_cents:0,reverse_charge:true,tax_lines:[{gross_cents:10000,supplier_vat_cents:0,vat_bps:0}]};
+ const fx=record(foreign,evidence('EU-SAAS'));assert.equal(fx.intake.review_status,'QUARANTINED');assert.ok(fx.intake.tax_review_reason_codes_json.includes('REVERSE_CHARGE_REVIEW'));assert.ok(fx.intake.tax_review_reason_codes_json.includes('FOREIGN_SUPPLIER'));assert.ok(fx.intake.tax_review_reason_codes_json.includes('SUPPLIER_VAT_REVIEW'));
+ assert.equal(s.rpc('accounting.matchPurchaseIntakeBank',{intake_id:fx.intake.intake_id,bank:{...bank,source:'BANK_TEST'},...reviewed}).error.code,'CONFLICT');
+ assert.equal(s.rpc('payments.import',{source:'BANK_TEST',batch_id:'SYNTHETIC-COLLISION',transactions:[{external_account_key:bank.external_account_key.toLowerCase(),external_transaction_id:bank.external_transaction_id.toLowerCase(),amount_cents:5020,booking_date:day}]}).ok,false);
+ const multi=record({...source,document_number:'SYNTHETIC-MULTI',gross_cents:22550,supplier_vat_cents:2550,tax_lines:[...source.tax_lines,{gross_cents:10000,supplier_vat_cents:0,vat_bps:0}]},evidence('MULTI'));
+ assert.equal(multi.intake.review_status,'QUARANTINED');assert.ok(multi.intake.tax_review_reason_codes_json.includes('MULTI_RATE_REVIEW'));
+ const nondeduct=record({...source,document_number:'SYNTHETIC-NONDEDUCT',deduction:'NONE'},evidence('NONDEDUCT'));assert.equal(nondeduct.intake.review_status,'QUARANTINED');assert.ok(nondeduct.intake.tax_review_reason_codes_json.includes('DEDUCTION_REVIEW'));
+ const override=record({...source,document_number:'SYNTHETIC-OVERRIDE'},{channel:'REVIEWED_OVERRIDE',evidence_id:'SYNTHETIC-OVERRIDE',override_reason:'Synthetic missing attachment',evidence_sha256:null});
+ assert.equal(override.intake.review_status,'DOMESTIC_REVIEW');assert.equal(record({...source,document_number:'SYNTHETIC-OVERRIDE'},evidence('LATE-ORIGINAL')).intake.review_status,'READY_FOR_AP_TEST');
+ const roles=['expense','payables','deferred_input_vat','deductible_input_vat'],purchase_accounts=Object.fromEntries(roles.map(r=>[r,'TEST-'+r]));
+ const policy={basis:'CASH',preview_enabled:true,eligibility_verified:true,consistent_sales_and_purchases:true,statutory_calendar_turnover_cents:10000000,eligibility_year:'2027',transition_date:'2027-01-01',purchase_journal_test_enabled:true,journal_chart_verified:true,journal_chart_id:'SYNTHETIC-AP-CHART',purchase_accounts,journal_chart_accounts:[...Object.values(purchase_accounts),'TEST-AP-BANK'].map(code=>({code})),journal_bank_accounts:{'SYNTHETIC-BANK':'TEST-AP-BANK'},journal_periods:[{period_id:'2027-01',status:'OPEN'}]};
+ put('accounting_sales_v1',{basis:'CASH'});put('accounting_cash_policy_v1',policy);s.props.BILLING_TEST_CASH_PURCHASE_SETUP_ENABLED='true';s.api.cashPurchaseSetup();
+ const ap={document_kind:'INVOICE',supplier_key:source.supplier_legal_key,document_number:source.document_number,evidence_id:evidence('ORIGINAL').evidence_id,evidence_sha256:evidence('ORIGINAL').evidence_sha256,invoice_date:day,performance_date:day,gross_cents:12550,vat_cents:2550,currency:'EUR',domestic:true,ordinary:true,fully_deductible:true,tax_code:'FI_STANDARD',vat_bps:2550};
+ assert.equal(s.rpc('accounting.recordCashVatPurchase',{source:{...ap,supplier_key:foreign.supplier_legal_key,document_number:foreign.document_number,evidence_id:evidence('EU-SAAS').evidence_id,evidence_sha256:evidence('EU-SAAS').evidence_sha256},...reviewed}).ok,false);
+ const purchase=s.ok('accounting.recordCashVatPurchase',{source:ap,...reviewed}).purchase;
+ assert.equal(s.ok('accounting.purchaseIntakeGet',{intake_id:id}).intake.purchase_id,purchase.purchase_id);assert.equal(s.ok('accounting.purchaseIntakeGet',{intake_id:id}).intake.review_status,'LINKED_AP_TEST');
+ assert.equal(s.rpc('accounting.recordCashVatPurchasePayment',{purchase_id:purchase.purchase_id,payment:{...bank,amount_cents:5010},...reviewed}).ok,false);
+ s.ok('accounting.recordCashVatPurchasePayment',{purchase_id:purchase.purchase_id,payment:bank,...reviewed});
+ assert.equal(s.tables().CashVatPurchaseEntries.length,0);assert.equal(s.tables().CashVatPurchases.length,1);assert.equal(s.tables().CashPurchaseIntake.length,5);
+ assert.equal(s.ok('accounting.purchaseIntakeList',{}).items.filter(x=>x.review_status==='QUARANTINED').length,3);
+ s.actor(viewer);assert.equal(s.rpc('accounting.purchaseIntakeList',{}).ok,false);s.actor(owner);
+ assert.ok(s.mutations.every(id=>id==='BILL-TEST'));assert.ok(!s.reads.includes('PROD-NEVER-OPEN'));
+});
+test('#209 TEST intake is denied in synthetic PROD before any document write',()=>{
+ const s=setup();s.api.setup();const initial=s.snapshot(),target=clone(initial);target.title='SUPPILO BILLING PROD';s.books.set('BILL-PROD-SYNTHETIC',target);
+ s.books.set('CRM-PROD-SYNTHETIC',{title:'CUSTOM SYNTHETIC PROD CRM',sheets:clone(s.crmBefore)});
+ Object.assign(s.props,{BILLING_ENVIRONMENT:'PROD',BILLING_PROD_MANUAL_ENABLED:'true',BILLING_PROD_TEST_VERIFIED:'true',BILLING_PROD_SHEET_ID:'BILL-PROD-SYNTHETIC',CRM_PRODUCTION_SHEET_ID:'CRM-PROD-SYNTHETIC',BILLING_PROD_OWNER:owner,BILLING_PROD_CRM_TITLE:'CUSTOM SYNTHETIC PROD CRM',BILLING_PROD_ARCHIVE_FOLDER_ID:'SYNTHETIC-PROD-ARCHIVE',BILLING_PROD_EARLIEST_ISSUE_DATE:'2027-01-01',BILLING_TEST_PURCHASE_INTAKE_SETUP_ENABLED:'true'});
+ const writes=s.writes;assert.throws(()=>s.api.purchaseIntakeSetup());
+ for(const method of ['accounting.purchaseIntakeList','accounting.purchaseIntakeGet','accounting.recordPurchaseIntake','accounting.matchPurchaseIntakeBank'])assert.equal(s.rpc(method,{}).ok,false);
+ assert.equal(s.writes,writes);assert.deepEqual(s.books.get('BILL-PROD-SYNTHETIC'),target);
 });
