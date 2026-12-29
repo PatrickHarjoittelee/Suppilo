@@ -65,5 +65,5 @@ const BillingCashVatJournal_=(()=>{
    }
    return out;
  }
- return {make};
+ return {make,chart};
 })();
