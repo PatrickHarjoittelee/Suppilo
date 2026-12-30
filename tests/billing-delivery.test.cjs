@@ -151,3 +151,81 @@ test('PROD earliest issue date is fail-closed and uses Helsinki day only for fre
    assert.equal(s.tables.Settings.find(x=>x.key==='next_invoice_number').value_json,123457);
  }finally{if(savedDate===undefined)delete ctx.Date;else ctx.Date=savedDate;if(savedUtilities===undefined)delete ctx.Utilities;else ctx.Utilities=savedUtilities;}
 });
+
+test('owner can save a versioned invoice layout; old snapshots remain byte-for-byte rendered the same',()=>{
+ const s=setup();s.e.mode='TEST';s.e.owner=s.e.actor;
+ s.tables.BillingAccess.push({access_id:'admin',identity:s.e.actor,role:'admin',scope_json:{all_accounts:true},status:'ACTIVE',version:1});
+ const prior=s.issue(s.draft()),oldHtml=api.delivery.html(prior);
+ const defaults=s.ok('templates.get',{});assert.equal(defaults.version,0);
+ const template={...defaults.template,title:'Spara – Lasku',accent:'#006644',table_fill:'#101010',font:'Georgia',body_pt:11,title_pt:26,seller_position:'right',payment_position:'top',logo_position:'right',footer:'Kiitos! <script>bad</script>',logo:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0voAAAAASUVORK5CYII='};
+ const params={expected_version:0,template},rid=crypto.randomUUID();
+ const saved=s.ok('templates.save',params,rid);
+ assert.equal(saved.version,1);assert.deepEqual(s.ok('templates.save',params,rid),saved);
+ assert.equal(s.rpc('templates.save',params).error.code,'CONFLICT');
+ assert.equal(s.tables.AuditLog.filter(r=>r.action==='SAVE_TEMPLATE').length,1);
+ assert.equal(s.ok('operations.get',{request_id:rid}).state,'COMMITTED');
+ const draft=s.draft(),frozen=draft.invoice.seller_snapshot_json.invoice_template_v1;
+ assert.deepEqual(frozen,saved.template);
+ const revision=s.ok('templates.save',{expected_version:1,template:{...template,title:'Uusi otsikko',logo:null}});
+ const fresh=s.draft();assert.equal(fresh.invoice.seller_snapshot_json.invoice_template_v1.title,revision.template.title);
+ const issued=s.issue(draft),html=api.delivery.html(issued);
+ assert.match(html,/Spara – Lasku/);assert.match(html,/Georgia, serif/);assert.match(html,/color:#FFFFFF/);
+ assert.match(html,/data:image\/png;base64,iVBORw0KGgoAAA/);assert.match(html,/&lt;script&gt;bad&lt;\/script&gt;/);
+ assert.doesNotMatch(html,/<script>/);assert.ok(html.indexOf('<strong>Ostaja</strong>')<html.indexOf('<strong>Myyjä</strong>'));
+ assert.match(html,/ALV/);assert.match(html,/Viite/);
+ assert.equal(api.delivery.html(s.ok('invoices.get',{invoice_id:prior.invoice.invoice_id})),oldHtml);
+ const credit=s.ok('invoices.creditDraft',{original_invoice_id:issued.invoice.invoice_id,reason:'TESTI',rows:[{original_row_id:issued.rows[0].row_id,quantity_milli:1000,unit_net_cents:100}]});
+ assert.deepEqual(credit.invoice.seller_snapshot_json.invoice_template_v1,frozen);
+ assert.match(api.delivery.html(s.issue(credit)),/<h1>Hyvityslasku<\/h1>/);
+});
+test('sample PDF and HTML preview use only synthetic data, require owner admin and never reserve or write',()=>{
+ const s=setup();s.e.mode='TEST';s.e.owner=s.e.actor;
+ const template=clone(api.core.defaultInvoiceTemplate()),before=clone(s.tables);
+ const delivery=(method,params)=>clone(api.delivery.serve({api_version:1,method,params,request_id:crypto.randomUUID()},s.e));
+ assert.equal(delivery('pdf.templatePreview',{template}).error.code,'FORBIDDEN');
+ assert.equal(s.rpc('templates.get',{}).error.code,'FORBIDDEN');
+ s.tables.BillingAccess.push({access_id:'admin',identity:s.e.actor,role:'admin',scope_json:{all_accounts:true},status:'ACTIVE',version:1});
+ const unchanged=clone(s.tables);let converted='';
+ s.e.previewPdf=html=>{converted=html;return 'JVBERi0xLjQ=';};
+ const preview=delivery('pdf.templatePreview',{template});
+ assert.equal(preview.ok,true,JSON.stringify(preview));assert.equal(preview.data.test_only,true);
+ assert.match(preview.data.html,/TESTI – EI MAKSETTAVAKSI/);
+ assert.match(preview.data.html,/TESTINÄYTE \(ei laskunumeroa\)/);
+ assert.match(preview.data.html,/Esimerkkimyyjä Oy/);
+ assert.doesNotMatch(preview.data.html,/Synteettinen Myyjä Oy/);
+ assert.match(preview.data.html,/Maksutiedot/);
+ const sample=delivery('pdf.templateSample',{template});
+ assert.equal(sample.ok,true,JSON.stringify(sample));assert.equal(sample.data.pdf_base64,'JVBERi0xLjQ=');
+ assert.equal(converted,preview.data.html);
+ assert.deepEqual(s.tables,unchanged);
+ for(const bad of [{...template,logo:'https://example.invalid/logo.png'},{...template,logo:'data:image/svg+xml;base64,AAAA'},{...template,logo:'data:image/png;base64,'+'A'.repeat(10000)},{...template,accent:'red;display:none'},{...template,font:'evil;font-size:0pt'},{...template,body_pt:0},{...template,extra:'<script>'}]){
+   assert.equal(s.rpc('templates.save',{expected_version:0,template:bad}).error.code,'VALIDATION');
+   assert.equal(delivery('pdf.templatePreview',{template:bad}).error.code,'VALIDATION');
+ }
+ s.e.owner='someone@example.invalid';
+ assert.equal(s.rpc('templates.get',{}).error.code,'FORBIDDEN');
+ assert.equal(delivery('pdf.templateSample',{template}).error.code,'FORBIDDEN');
+ assert.equal(s.tables.Invoices.length,before.Invoices.length);
+ assert.equal(s.tables.Operations.length,before.Operations.length);
+});
+
+test('custom PROD invoice keeps payable details and sample cannot become a real invoice',()=>{
+ const s=setup();
+ const set=(key,v)=>{const a=s.tables.Settings.find(x=>x.key===key);if(a)a.value_json=v;else s.tables.Settings.push({key,value_json:v,version:1});};
+ set('environment','PROD');set('manual_pdf_enabled',true);set('next_invoice_number',123456);set('invoice_prefix','SP-');
+ const bban='00000000000000',check=String(98-Number(BigInt(bban+'151800')%97n)).padStart(2,'0');
+ set('seller',{...seller,tax_id:'1234567-1',vat_id:'FI12345671',iban:'FI'+check+bban,bic:'TESTFIHH'});
+ s.a.y_tunnus='7654321-2';s.e.mode='PROD';s.e.owner=s.e.actor;s.e.earliestIssueDate='2027-01-01';
+ s.tables.BillingAccess.push({access_id:'admin',identity:s.e.actor,role:'admin',scope_json:{all_accounts:true},status:'ACTIVE',version:1});
+ const template={...clone(api.core.defaultInvoiceTemplate()),payment_position:'top',title:'Myyntilasku'};
+ s.ok('templates.save',{expected_version:0,template});
+ const issued=s.issue(s.draft()),html=api.delivery.html(issued,'PROD');
+ assert.match(html,/SP-123456/);assert.match(html,/FI12345671/);assert.match(html,/BIC TESTFIHH/);
+ assert.ok(html.indexOf('<div class="payment">')<html.indexOf('<table class="lines">'));
+ assert.doesNotMatch(html,/TESTI – EI MAKSETTAVAKSI|LUONNOS – EI MAKSETTAVAKSI/);
+ const n=s.tables.Settings.find(x=>x.key==='next_invoice_number').value_json;
+ const p=api.delivery.serve({api_version:1,method:'pdf.templatePreview',request_id:crypto.randomUUID(),params:{template}},s.e);
+ assert.equal(p.ok,true);assert.match(p.data.html,/TESTI – EI MAKSETTAVAKSI/);
+ assert.doesNotMatch(p.data.html,/FI12345671|SP-123456|TESTFIHH/);
+ assert.equal(s.tables.Settings.find(x=>x.key==='next_invoice_number').value_json,n);
+});

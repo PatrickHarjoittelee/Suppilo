@@ -478,7 +478,52 @@ const BillingCore_ = (() => {
     const tax={}; for(const r of rows){const k=r.vat_bps+'|'+r.tax_code;const g=tax[k]||(tax[k]={vat_bps:r.vat_bps,tax_code:r.tax_code,net_cents:0,vat_cents:0,gross_cents:0});for(const f of ['net_cents','vat_cents','gross_cents'])g[f]=safe(g[f]+r[f]);}
     return {net_cents:sum(rows,'net_cents'),vat_cents:sum(rows,'vat_cents'),gross_cents:sum(rows,'gross_cents'),tax_breakdown_json:Object.values(tax)};
   };
+  // Immutable presentation snapshot. All fields are bounded, allowlisted or escaped
+  // by the renderer. No remote assets, HTML/CSS input or financial settings.
+  const defaultInvoiceTemplate=()=>({format:1,title:'Lasku',accent:'#17634D',table_fill:'#E8EFEB',font:'Arial',body_pt:10,title_pt:24,seller_position:'left',payment_position:'bottom',logo_position:'left',logo:null,footer:''});
+  function invoiceTemplate(value){
+    require(value&&typeof value==='object'&&!Array.isArray(value),'Laskupohja puuttuu');
+    const d=defaultInvoiceTemplate();
+    require(Object.keys(value).length===Object.keys(d).length&&Object.keys(d).every(k=>Object.prototype.hasOwnProperty.call(value,k)),'Laskupohjan kentät eivät täsmää');
+    require(value.format===1,'Tuntematon laskupohjaversio');
+    const title=string(value.title,60);require(!/[\x00-\x1F\x7F]/.test(title),'Virheellinen otsikko');
+    const color=x=>{require(typeof x==='string'&&/^#[0-9A-Fa-f]{6}$/.test(x),'Virheellinen värikoodi');return x.toUpperCase();};
+    require(['Arial','Verdana','Georgia','Times New Roman'].includes(value.font),'Virheellinen fontti');
+    require(['left','right'].includes(value.seller_position)&&['top','bottom'].includes(value.payment_position)&&['left','right'].includes(value.logo_position),'Virheellinen sijoittelu');
+    require(typeof value.footer==='string'&&value.footer.length<=500&&!/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(value.footer),'Virheellinen alatunniste');
+    const logo=value.logo;
+    if(logo!==null){
+      require(typeof logo==='string'&&logo.length<=10000,'Logo ylittää laskupohjan tallennusrajan');
+      const match=/^data:image\/(png|jpeg);base64,([A-Za-z0-9+/]+={0,2})$/.exec(logo);
+      require(match&&match[2].length%4===0&&(match[1]==='png'?match[2].startsWith('iVBORw0KGgo'):match[2].startsWith('/9j/')),'Vain PNG- tai JPEG-logo sallittu');
+      const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/',bytes=[];
+      for(let j=0;j<match[2].length;j+=4){
+        const chars=match[2].slice(j,j+4),a=alphabet.indexOf(chars[0]),b=alphabet.indexOf(chars[1]),c=alphabet.indexOf(chars[2]),d=alphabet.indexOf(chars[3]);
+        require(a>=0&&b>=0&&(c>=0||chars[2]==='='&&chars[3]==='=')&&(d>=0||chars[3]==='='),'Virheellinen logo');
+        bytes.push((a<<2)|(b>>4));if(c>=0)bytes.push(((b&15)<<4)|(c>>2));if(d>=0)bytes.push(((c&3)<<6)|d);
+      }
+      let w=0,h=0;
+      if(match[1]==='png'){
+        const u32=j=>bytes[j]*16777216+bytes[j+1]*65536+bytes[j+2]*256+bytes[j+3];
+        require(bytes.length>=45&&u32(8)===13&&String.fromCharCode(...bytes.slice(12,16))==='IHDR'&&String.fromCharCode(...bytes.slice(-8,-4))==='IEND','Virheellinen PNG-logo');
+        w=u32(16);h=u32(20);
+      }else{
+        require(bytes[0]===255&&bytes[1]===216&&bytes[bytes.length-2]===255&&bytes[bytes.length-1]===217,'Virheellinen JPEG-logo');
+        let j=2;
+        while(j+4<bytes.length&&bytes[j]===255){
+          let marker=bytes[++j];while(marker===255&&j<bytes.length)marker=bytes[++j];j++;
+          if(marker===218||marker===217)break;
+          const len=bytes[j]*256+bytes[j+1];require(len>=2&&j+len<=bytes.length,'Virheellinen JPEG-logo');
+          if([192,193,194].includes(marker)&&len>=8){h=bytes[j+3]*256+bytes[j+4];w=bytes[j+5]*256+bytes[j+6];break;}
+          j+=len;
+        }
+      }
+      require(w>0&&w<=400&&h>0&&h<=160,'Logo on pienennettävä enintään 400 × 160 pikseliin');
+    }
+    return {format:1,title,accent:color(value.accent),table_fill:color(value.table_fill),font:value.font,body_pt:integer(value.body_pt,9,12),title_pt:integer(value.title_pt,18,30),seller_position:value.seller_position,payment_position:value.payment_position,logo_position:value.logo_position,logo,footer:value.footer.trim()};
+  }
   const roles={
+    'templates.get':['admin'],'templates.save':['admin'],
     'accounts.get':['viewer','editor','approver'],'accounts.search':['viewer','editor','approver'],'products.list':['viewer','editor'],'products.save':['editor'],
     'account.summary':['viewer','editor','approver','accountant'],'reskontra.summary':['viewer','editor','approver','accountant'],
     'payments.import':['accountant'],'payments.allocate':['accountant'],'exports.create':['accountant'],'exports.get':['accountant'],
@@ -518,8 +563,9 @@ const BillingCore_ = (() => {
     if(settings('environment')!==(prod?'PROD':'TEST')||settings('delivery_enabled')!==false)err('CONFIG_MISMATCH','Laskutusympäristö ei täsmää');
     if(prod){
       if(e.owner!==actor||settings('manual_pdf_enabled')!==true)err('FORBIDDEN','Tuotannon manuaalinen laskutus ei ole käytössä');
-      if(!['accounts.get','accounts.search','products.list','products.save','account.summary','reskontra.summary','invoices.list','invoices.get','invoices.createDraft','invoices.updateDraft','invoices.preview','invoices.issue','invoices.abandonDraft','invoices.creditDraft','accounting.salesProposal','accounting.approveSalesProposal','accounting.journalConfig','accounting.journalList','accounting.salesJournalSummary','accounting.cashVatProductionPreflight','operations.get','operations.cancelUnseen'].includes(m))err('NOT_READY','Vain manuaalinen PDF-laskutus');
+      if(!['templates.get','templates.save','accounts.get','accounts.search','products.list','products.save','account.summary','reskontra.summary','invoices.list','invoices.get','invoices.createDraft','invoices.updateDraft','invoices.preview','invoices.issue','invoices.abandonDraft','invoices.creditDraft','accounting.salesProposal','accounting.approveSalesProposal','accounting.journalConfig','accounting.journalList','accounting.salesJournalSummary','accounting.cashVatProductionPreflight','operations.get','operations.cancelUnseen'].includes(m))err('NOT_READY','Vain manuaalinen PDF-laskutus');
     }
+    if(m.startsWith('templates.')&&e.owner!==actor)err('FORBIDDEN','Vain omistaja voi muokata laskupohjaa');
     const grants=t.BillingAccess.filter(r=>r.identity.toLowerCase()===actor&&r.status==='ACTIVE');
     const permit=(method,account)=>{const allowed=roles[method];if(!allowed)err('NOT_READY','Toiminto ei ole vielä käytössä');
       if(!grants.some(g=>allowed.includes(g.role)&&(account==null?g.scope_json?.all_accounts===true:g.scope_json?.all_accounts===true||g.scope_json?.account_ids?.includes(account))))err('FORBIDDEN','Ei laskutusoikeutta');};
@@ -530,17 +576,18 @@ const BillingCore_ = (() => {
       if(method.startsWith('invoices.')||['accounting.salesProposal','accounting.approveSalesProposal','accounting.cashVatInvoicePreview','accounting.cashVatEventProposals','accounting.approveCashVatEvent','accounting.cashVatTestJournal','accounting.recordCashVatException','accounting.cashVatExceptionEvidence'].includes(method))return must('Invoices',params.invoice_id).account_id;
       return null;
     };
-    const opAccess=op=>{if(['accounting.reviewCashVatMonth','accounting.recordCashVatOpening','accounting.approveCashVatOpening','accounting.recordCashVatOpeningSettlement','accounting.recordCashVatOpeningAllocation','accounting.approveCashVatOpeningSettlement'].includes(op.method)&&e.owner!==actor)err('FORBIDDEN','Vain omistajan TEST-kuukausi');if(prod&&['accounting.approveCashVatEvent','accounting.approveCashVatBank','accounting.recordCashVatException','accounting.recordCashVatPurchase','accounting.recordCashVatPurchasePayment','accounting.recordCashVatPurchaseCredit','accounting.approveCashVatPurchaseEvent','accounting.reviewCashVatMonth','accounting.recordPurchaseIntake','accounting.matchPurchaseIntakeBank','accounting.recordCashVatOpening','accounting.approveCashVatOpening','accounting.recordCashVatOpeningSettlement','accounting.recordCashVatOpeningAllocation','accounting.approveCashVatOpeningSettlement'].includes(op.method))err('NOT_READY','Vain TEST');if(op.actor_id!==actor)err('FORBIDDEN','Ei operaation oikeutta');const dispatch=get('Dispatches',op.entity_id);const inv=get('Invoices',dispatch?.invoice_id||op.entity_id);const contract=get('Contracts',op.entity_id);permit(op.method,/^(payments|exports)\./.test(op.method)?null:(inv?.account_id??contract?.account_id??null));};
+    const opAccess=op=>{if(op.method==='templates.save'&&e.owner!==actor)err('FORBIDDEN','Vain omistaja');if(['accounting.reviewCashVatMonth','accounting.recordCashVatOpening','accounting.approveCashVatOpening','accounting.recordCashVatOpeningSettlement','accounting.recordCashVatOpeningAllocation','accounting.approveCashVatOpeningSettlement'].includes(op.method)&&e.owner!==actor)err('FORBIDDEN','Vain omistajan TEST-kuukausi');if(prod&&['accounting.approveCashVatEvent','accounting.approveCashVatBank','accounting.recordCashVatException','accounting.recordCashVatPurchase','accounting.recordCashVatPurchasePayment','accounting.recordCashVatPurchaseCredit','accounting.approveCashVatPurchaseEvent','accounting.reviewCashVatMonth','accounting.recordPurchaseIntake','accounting.matchPurchaseIntakeBank','accounting.recordCashVatOpening','accounting.approveCashVatOpening','accounting.recordCashVatOpeningSettlement','accounting.recordCashVatOpeningAllocation','accounting.approveCashVatOpeningSettlement'].includes(op.method))err('NOT_READY','Vain TEST');if(op.actor_id!==actor)err('FORBIDDEN','Ei operaation oikeutta');const dispatch=get('Dispatches',op.entity_id);const inv=get('Invoices',dispatch?.invoice_id||op.entity_id);const contract=get('Contracts',op.entity_id);permit(op.method,/^(payments|exports)\./.test(op.method)?null:(inv?.account_id??contract?.account_id??null));};
     if(m==='operations.get'){const op=must('Operations',p.request_id);opAccess(op);return {request_id:op.request_id,state:op.state, result:op.state==='COMMITTED'?op.result_json:null};}
     if(m==='operations.cancelUnseen'){
       // An explicit cancellation is serialized with the original operation.
       // If the original is already reserved/committed it is NEVER changed.
       const target=string(p.request_id,36),method=string(p.method,80);
       require(target!==id&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(target)&&p.confirm_cancel_unseen===true);
-      require(['products.save','invoices.createDraft','invoices.updateDraft','invoices.issue','invoices.creditDraft','invoices.abandonDraft','invoices.setDispute',
+      require(['templates.save','products.save','invoices.createDraft','invoices.updateDraft','invoices.issue','invoices.creditDraft','invoices.abandonDraft','invoices.setDispute',
         'pdf.archive','dispatches.send','contracts.save','subscriptions.generateDue','payments.import','payments.allocate','exports.create','accounting.approveSalesProposal','accounting.approveCashVatEvent','accounting.approveCashVatBank','accounting.recordCashVatException','accounting.recordCashVatPurchase','accounting.recordCashVatPurchasePayment','accounting.recordCashVatPurchaseCredit','accounting.approveCashVatPurchaseEvent','accounting.reviewCashVatMonth','accounting.recordPurchaseIntake','accounting.matchPurchaseIntakeBank','accounting.recordCashVatOpening','accounting.approveCashVatOpening','accounting.recordCashVatOpeningSettlement','accounting.recordCashVatOpeningAllocation','accounting.approveCashVatOpeningSettlement'].includes(method));
       if(prod&&['accounting.approveCashVatEvent','accounting.approveCashVatBank','accounting.recordCashVatException','accounting.recordCashVatPurchase','accounting.recordCashVatPurchasePayment','accounting.recordCashVatPurchaseCredit','accounting.approveCashVatPurchaseEvent','accounting.reviewCashVatMonth','accounting.recordPurchaseIntake','accounting.matchPurchaseIntakeBank','accounting.recordCashVatOpening','accounting.approveCashVatOpening','accounting.recordCashVatOpeningSettlement','accounting.recordCashVatOpeningAllocation','accounting.approveCashVatOpeningSettlement'].includes(method))err('NOT_READY','Vain TEST');
       if(['accounting.recordCashVatPurchase','accounting.recordCashVatPurchasePayment','accounting.recordCashVatPurchaseCredit','accounting.approveCashVatPurchaseEvent','accounting.reviewCashVatMonth','accounting.recordPurchaseIntake','accounting.matchPurchaseIntakeBank','accounting.recordCashVatOpening','accounting.approveCashVatOpening','accounting.recordCashVatOpeningSettlement','accounting.recordCashVatOpeningAllocation','accounting.approveCashVatOpeningSettlement'].includes(method)&&actor!==e.owner)err('FORBIDDEN','Vain omistajan TEST-osto');
+      if(method==='templates.save'&&e.owner!==actor)err('FORBIDDEN','Vain omistaja');
       permit(method,null); // initial private TEST owner, not a bypass for scoped users
       const prior=get('Operations',target);
       if(prior){opAccess(prior);if(prior.method!==method)err('CONFLICT','Operaation metodi ei täsmää');return {request_id:target,state:prior.state};}
@@ -570,6 +617,16 @@ const BillingCore_ = (() => {
     const result=i=>({invoice:copy(i),rows:copy(rowsFor(i)),version:i.version,totals:totals(rowsFor(i))});
     const operation=(state,entity,number,data)=>{require(JSON.stringify(data).length<=48000,'Laskun koko ylittää tallennusrajan');return save('Operations',{request_id:id,actor_id:actor,method:m,payload_hash:hash,state,entity_id:entity,reserved_number:number,result_json:data,created_at:old?.created_at||now,updated_at:now});};
     const commit=(entity,data,number=null)=>{operation('COMMITTED',entity,number,data);e.commit(t);return data;};
+    if(m==='templates.get'||m==='templates.save'){
+      const key='invoice_template_v1',prior=get('Settings',key);
+      if(m==='templates.get')return {version:prior?.version??0,template:prior?invoiceTemplate(prior.value_json):defaultInvoiceTemplate()};
+      require(Object.keys(p).length===2&&Number.isSafeInteger(p.expected_version),'Laskupohjan versio puuttuu');
+      if(p.expected_version!==(prior?.version??0))err('CONFLICT','Laskupohja muuttui. Lataa asetukset uudelleen.');
+      const template=invoiceTemplate(p.template),next=(prior?.version??0)+1;
+      save('Settings',{key,value_json:template,version:next,updated_at:now,updated_by:actor});
+      save('AuditLog',{event_id:e.uuid(),occurred_at:now,actor_id:actor,request_id:id,entity_type:'settings',entity_id:key,action:'SAVE_TEMPLATE',previous_version:prior?.version??null,next_version:next,reason_code:null,payload_hash:hash});
+      return commit(key,{version:next,template});
+    }
     const version=(i,states=['DRAFT'])=>{if(i.version!==p.expected_version||!states.includes(i.state))err('CONFLICT','Laskun versio tai tila muuttunut');};
     const tax=r=>{const rates=settings('allowed_tax_rates');if(!rates||r.vat_bps<=0||rates[r.tax_code]!==r.vat_bps)err('UNSUPPORTED_TAX','Verokanta tai verokoodi ei ole hyväksytty');};
     const account=key=>{const a=e.crm.getCrmAccount(string(key));if(!a)err('NOT_FOUND','CRM-tiliä ei löydy');return a;};
@@ -616,8 +673,15 @@ const BillingCore_ = (() => {
       });
     }
     function setRows(i,rs){t.InvoiceRows=t.InvoiceRows.filter(r=>r.invoice_id!==i.invoice_id).concat(rs);Object.assign(i,totals(rs));save('Invoices',i);}
+    const sellerSnapshot=()=>{
+      const snapshot=copy(settings('seller')||{});
+      delete snapshot.invoice_template_v1;
+      const template=get('Settings','invoice_template_v1');
+      if(template)snapshot.invoice_template_v1=invoiceTemplate(template.value_json);
+      return snapshot;
+    };
     const initial=(a,kind='INVOICE')=>({invoice_id:e.uuid(),kind,state:'DRAFT',version:1,account_id:a.spara_id,currency:'EUR',
-      seller_snapshot_json:copy(settings('seller')||{}),
+      seller_snapshot_json:sellerSnapshot(),
       buyer_snapshot_json:{name:a.juridinen_yhtio||a.yritys_nimi,tax_id:a.y_tunnus,address:a.osoite||'',postal_code:a.postinumero||'',city:a.kaupunki||'',country:'FI'},
       recipient_snapshot_json:null,invoice_number:null,reference:null,issue_date:null,due_date:addDays(day,integer(settings('payment_term_days')??14,0,365)),
       service_from:null,service_through:null,dispute_state:'NONE',created_at:now,created_by:actor,updated_at:now});
@@ -1292,7 +1356,7 @@ const BillingCore_ = (() => {
     }
     err('NOT_READY','Toiminto ei ole vielä käytössä');
   }
-  return {serve,money,totals,reference,canonical};
+  return {serve,money,totals,reference,canonical,invoiceTemplate,defaultInvoiceTemplate};
 })();
 
 

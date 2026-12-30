@@ -1,0 +1,140 @@
+<style>
+#templateEditor{background:#fff;border:1px solid #d5e0dc;border-radius:12px;margin:16px 0;padding:16px 20px}
+#templateEditor>summary{cursor:pointer;font-size:17px;font-weight:650;color:#17342e}
+#templateEditor[open]>summary{margin-bottom:14px}#templateEditor h3{margin:18px 0 6px}
+#templateEditor .template-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:4px 14px}
+#templateEditor input[type=color]{height:42px;padding:4px;cursor:pointer}
+#templateEditor input[type=file]{font-size:13px}#templateEditor textarea{resize:vertical;min-height:70px}
+#templateEditor .template-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:12px}
+#templateEditor .template-preview{background:#e5e9e7;border:1px solid #d5e0dc;border-radius:10px;overflow:auto;max-height:70vh;min-height:240px;padding:8px}
+#templateEditor iframe{display:block;width:794px;height:1123px;max-width:none;border:0;background:white;margin:auto;box-shadow:0 2px 8px #0001}
+#templateEditor .template-status{font-size:14px;min-height:1.6em;white-space:pre-wrap;overflow-wrap:anywhere}
+#templateEditor #templateLogoThumb{max-width:180px;max-height:60px;margin-right:8px;vertical-align:middle}
+#templateEditor .template-actions a{display:inline-block;background:#e8efeb;border-radius:7px;padding:11px 15px;text-decoration:none}
+</style>
+<details id="templateEditor"><summary>Asetukset · Laskupohja</summary>
+<p class="notice">Muokkaa uusien laskuluonnosten ulkoasua. Vanhat luonnokset, vahvistetut laskut ja arkistoidut PDF:t eivät muutu. Esikatselussa käytetään kuvitteellista laskua.</p>
+<div id="templateStatus" class="template-status" role="status" aria-live="polite">Avaa asetukset.</div>
+<div id="templateFields" hidden>
+  <div class="template-grid">
+    <label>Laskun otsikko<input id="templateTitle" maxlength="60" autocomplete="off"></label>
+    <label>Brändiväri<input id="templateAccent" type="color"></label>
+    <label>Taulukon otsikkoväri<input id="templateTableFill" type="color"></label>
+    <label>Fontti<select id="templateFont"><option>Arial</option><option>Verdana</option><option>Georgia</option><option>Times New Roman</option></select></label>
+    <label>Tekstikoko (pt)<select id="templateBodySize"><option>9</option><option>10</option><option>11</option><option>12</option></select></label>
+    <label>Otsikkokoko (pt)<select id="templateTitleSize"><option>18</option><option>19</option><option>20</option><option>21</option><option>22</option><option>23</option><option>24</option><option>25</option><option>26</option><option>27</option><option>28</option><option>29</option><option>30</option></select></label>
+    <label>Myyjän yhteystiedot<select id="templateSellerPosition"><option value="left">Vasemmalla</option><option value="right">Oikealla</option></select></label>
+    <label>Maksutiedot<select id="templatePaymentPosition"><option value="top">Laskutietojen jälkeen</option><option value="bottom">Summan jälkeen</option></select></label>
+    <label>Logon paikka<select id="templateLogoPosition"><option value="left">Vasemmalla</option><option value="right">Oikealla</option></select></label>
+    <label>Logo (PNG/JPEG)<input id="templateLogoFile" type="file" accept="image/png,image/jpeg"></label>
+  </div>
+  <div><img id="templateLogoThumb" alt="Valittu logo" hidden><button type="button" class="secondary" id="templateLogoRemove">Poista logo</button></div>
+  <label>Alatunniste<textarea id="templateFooter" maxlength="500" rows="3" placeholder="Esimerkiksi yhteystiedot ja verkkosivusto"></textarea></label>
+  <div class="template-actions">
+    <button type="button" id="templateSave">Tallenna laskupohja</button>
+    <button type="button" class="secondary" id="templateReset">Palauta tallennettu</button>
+    <button type="button" class="secondary" id="templatePdf">Lataa testi-PDF</button>
+    <a id="templatePdfLink" hidden download="laskupohja-TESTI.pdf">Avaa lataus</a>
+  </div>
+  <h3>A4-esikatselu</h3><p class="notice" id="templatePreviewStatus" aria-live="polite">Odota esikatselua. PDF voi näyttää eri fontin, jos valittu fontti ei ole Google-renderöinnissä käytettävissä.</p>
+  <div class="template-preview"><iframe id="templatePreview" title="A4-laskupohjan synteettinen esikatselu" sandbox="" referrerpolicy="no-referrer"></iframe></div>
+</div></details>
+<script>
+(function(){
+'use strict';
+const $=id=>document.getElementById(id),root=$('templateEditor');
+const field={title:'templateTitle',accent:'templateAccent',table_fill:'templateTableFill',font:'templateFont',body_pt:'templateBodySize',title_pt:'templateTitleSize',seller_position:'templateSellerPosition',payment_position:'templatePaymentPosition',logo_position:'templateLogoPosition',footer:'templateFooter'};
+let version=null,logo=null,loading=false,saving=false,pdfBusy=false,imageBusy=false,changed=false,generation=0,timer=null,pdfUrl=null;
+const status=x=>$('templateStatus').textContent=x;
+const previewStatus=x=>$('templatePreviewStatus').textContent=x;
+const collect=()=>({format:1,...Object.fromEntries(Object.entries(field).map(([k,id])=>[k,k==='body_pt'||k==='title_pt'?Number($(id).value):$(id).value])),logo});
+function clearDownload(){if(pdfUrl){URL.revokeObjectURL(pdfUrl);pdfUrl=null;}$('templatePdfLink').hidden=true;$('templatePdfLink').removeAttribute('href');}
+function updateButtons(){
+ for(const id of ['templateSave','templateReset','templatePdf','templateLogoRemove'])$(id).disabled=loading||saving||imageBusy||(id==='templatePdf'&&pdfBusy);
+ $('templateLogoFile').disabled=loading||saving||imageBusy;
+}
+function showLogo(){const el=$('templateLogoThumb');if(logo){el.src=logo;el.hidden=false;}else{el.hidden=true;el.removeAttribute('src');}}
+function fill(data){
+ if(!data||!Number.isSafeInteger(data.version)||!data.template||data.template.format!==1)throw Error('Palvelun laskupohja ei vastaa odotettua versiota.');
+ for(const [k,id] of Object.entries(field))$(id).value=data.template[k];
+ logo=data.template.logo;showLogo();$('templateLogoFile').value='';version=data.version;changed=false;clearDownload();
+ $('templateFields').hidden=false;
+}
+async function call(method,params){
+ const result=await billingClient.call(method,params);
+ if(!result.ok)throw Error(result.error.message+' ('+result.error.code+')');
+ return result.data;
+}
+async function load(force=false){
+ if(loading||saving||imageBusy)return;
+ if(force&&changed&&!confirm('Hylätäänkö tallentamattomat laskupohjan muutokset?'))return;
+ loading=true;updateButtons();status('Haetaan laskupohja…');
+ try{fill(await call('templates.get',{}));status(version?'Tallennettu versio '+version:'Oletuspohja. Tallenna, kun olet tyytyväinen.');queuePreview();}
+ catch(e){status(e.message||'Laskupohjaa ei voitu hakea.');}
+ finally{loading=false;updateButtons();}
+}
+function queuePreview(){
+ const request=++generation;clearTimeout(timer);
+ previewStatus('Päivitetään esikatselua…');
+ timer=setTimeout(async()=>{
+   if(!root.open||version===null||request!==generation)return;
+   try{const r=await call('pdf.templatePreview',{template:collect()});
+     if(request!==generation)return;
+     if(r.test_only!==true||typeof r.html!=='string')throw Error('Esikatselu ei ole varmennettu TEST-näytteeksi.');
+     $('templatePreview').srcdoc=r.html;previewStatus('Synteettinen A4-esikatselu. Varsinainen PDF-renderöinti: Lataa testi-PDF.');
+   }catch(e){if(request===generation){$('templatePreview').removeAttribute('srcdoc');previewStatus(e.message||'Esikatselu epäonnistui.');}}
+ },350);
+}
+function change(){changed=true;clearDownload();status('Tallentamattomia muutoksia.');queuePreview();}
+root.addEventListener('toggle',()=>{if(root.open&&version===null)load();else if(root.open)queuePreview();else{generation++;clearTimeout(timer);}});
+root.addEventListener('input',e=>{e.stopPropagation();if(Object.values(field).includes(e.target.id))change();});
+$('templateReset').addEventListener('click',()=>load(true));
+$('templateLogoRemove').addEventListener('click',()=>{if(loading||saving||imageBusy)return;logo=null;showLogo();$('templateLogoFile').value='';change();});
+async function logoData(file){
+ if(!['image/png','image/jpeg'].includes(file.type)||file.size>5*1024*1024)throw Error('Valitse enintään 5 Mt:n PNG- tai JPEG-logo.');
+ const url=URL.createObjectURL(file);
+ try{
+   const img=await new Promise((resolve,reject)=>{const a=new Image();a.onload=()=>resolve(a);a.onerror=()=>reject(Error('Kuvan avaaminen epäonnistui.'));a.src=url;});
+   for(const maxW of [380,300,220,150]){
+     const scale=Math.min(1,maxW/img.naturalWidth,150/img.naturalHeight),canvas=document.createElement('canvas');
+     canvas.width=Math.max(1,Math.round(img.naturalWidth*scale));canvas.height=Math.max(1,Math.round(img.naturalHeight*scale));
+     const ctx=canvas.getContext('2d');ctx.drawImage(img,0,0,canvas.width,canvas.height);
+     const png=canvas.toDataURL('image/png');if(png.length<=10000)return png;
+     ctx.globalCompositeOperation='destination-over';ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);
+     const jpeg=canvas.toDataURL('image/jpeg',.78);if(jpeg.length<=10000)return jpeg;
+   }
+   throw Error('Logo on liian monimutkainen. Kokeile pienempää kuvaa.');
+ }finally{URL.revokeObjectURL(url);}
+}
+$('templateLogoFile').addEventListener('change',async e=>{
+ const file=e.target.files?.[0];if(!file||imageBusy||saving||loading)return;
+ imageBusy=true;updateButtons();status('Valmistellaan logoa…');
+ try{logo=await logoData(file);showLogo();change();}catch(err){status(err.message);}
+ finally{imageBusy=false;updateButtons();e.target.value='';}
+});
+$('templateSave').addEventListener('click',async()=>{
+ if(loading||saving||imageBusy||version===null)return;
+ saving=true;updateButtons();status('Tallennetaan laskupohja…');
+ const payload=collect(),expected=version;
+ // Do not disable arbitrary owner-console inputs; only this editor.
+ for(const id of Object.values(field))$(id).disabled=true;
+ try{const r=await call('templates.save',{expected_version:expected,template:payload});fill(r);status('Laskupohja tallennettu. Versio '+version+' koskee uusia luonnoksia.');queuePreview();}
+ catch(e){status(e.message||'Tallennus epäonnistui.');}
+ finally{for(const id of Object.values(field))$(id).disabled=false;saving=false;updateButtons();}
+});
+$('templatePdf').addEventListener('click',async()=>{
+ if(loading||saving||imageBusy||pdfBusy||version===null)return;
+ pdfBusy=true;updateButtons();clearDownload();status('Muodostetaan testi-PDF…');
+ const snapshot=JSON.stringify(collect());
+ try{
+   const result=await call('pdf.templateSample',{template:JSON.parse(snapshot)});
+   if(result.test_only!==true||typeof result.pdf_base64!=='string'||!result.pdf_base64.startsWith('JVBER'))throw Error('Testi-PDF:tä ei voitu varmistaa.');
+   if(JSON.stringify(collect())!==snapshot){status('Pohja muuttui. Muodosta testi-PDF uudelleen.');return;}
+   const decoded=atob(result.pdf_base64),bytes=Uint8Array.from(decoded,c=>c.charCodeAt(0));
+   pdfUrl=URL.createObjectURL(new Blob([bytes],{type:'application/pdf'}));const a=$('templatePdfLink');a.href=pdfUrl;a.hidden=false;a.click();
+   status('Testi-PDF valmis. Lataa tiedosto uudelleen linkistä tarvittaessa. Laskunumeroa ei varattu.');
+ }catch(e){status(e.message||'Testi-PDF epäonnistui.');}
+ finally{pdfBusy=false;updateButtons();}
+});
+})();
+</script>

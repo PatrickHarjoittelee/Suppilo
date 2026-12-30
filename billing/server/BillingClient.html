@@ -574,7 +574,7 @@
   // Käytettävissä ainoastaan Googlen autentikoidussa HtmlService-sivussa.
   // Pysyvä pyyntötunniste ja payloadin SHA-256, ei asiakas- tai laskudataa
   // tallennukseen. Web Lock serialisoi kirjoituspolun saman originin välilehdillä.
-  var readMethods = ['accounts.get','accounts.search','account.summary','reskontra.summary','products.list','invoices.list','invoices.get',
+  var readMethods = ['templates.get','pdf.templatePreview','pdf.templateSample','accounts.get','accounts.search','account.summary','reskontra.summary','products.list','invoices.list','invoices.get',
     'invoices.preview','invoices.reminderCheck','dispatches.get','contracts.list','exports.get','operations.get',
     'accounting.journalConfig','accounting.salesProposal','accounting.journalList','accounting.salesJournalSummary','accounting.cashVatPreview','accounting.cashVatInvoicePreview','accounting.cashVatEventProposals','accounting.cashVatTestJournal','accounting.cashVatBankProposal','accounting.cashVatBankReconciliation','accounting.cashVatExceptionEvidence','accounting.purchaseIntakeList','accounting.purchaseIntakeGet','accounting.cashVatPurchaseList','accounting.cashVatPurchaseProposals','accounting.cashVatPurchaseJournal','accounting.cashVatMonthlyReconciliation','accounting.cashVatProductionPreflight','accounting.cashVatOpeningProposal','accounting.cashVatOpeningStatus','accounting.cashVatOpeningSettlementProposals','accounting.previewCashVatOpeningImport','accounting.previewCashVatBankStatement'];
   function createGoogleScriptTransport(scriptRun, platform) {
