@@ -10,8 +10,10 @@
 <pre id="result" aria-live="polite">Ei tarkistettu.</pre>
 <p>Varsinainen testiketju ajetaan erikseen omistajana Apps Script -editorissa, ei tällä sivulla.</p>
 </section>
+<?!= includeInvoiceTemplateEditor_(); ?>
 <?!= includeBillingClient_(); ?>
 <script>
+if(window.google?.script?.run)billingClient.setTransport(billingClient.createGoogleScriptTransport(google.script.run));
 document.getElementById('check').addEventListener('click',async function(){
   const out=document.getElementById('result'),button=this;
   button.disabled=true;out.textContent='Tarkistetaan…';

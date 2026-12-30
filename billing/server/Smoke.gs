@@ -284,7 +284,7 @@ function recoverBillingJournalSmokeTest(){
   try{return recoverBillingJournalSmokeTest_();}finally{props.setProperty('BILLING_TEST_JOURNAL_RECOVERY_ENABLED','false');}
 }
 
-// A read-only private HtmlService check page for this TEST project. Do not
+// A private owner HtmlService check page and synthetic layout editor for TEST. Do not
 // deploy publicly; identity comes from the authenticated Google session.
 function doGet(){
   const cfg=billingConfig_(),actor=Session.getActiveUser().getEmail().toLowerCase();
@@ -297,6 +297,9 @@ function doGet(){
   const cashPlan=PropertiesService.getScriptProperties().getProperty('BILLING_TEST_CASH_SMOKE_PLAN');
   if(cashPlan&&JSON.parse(cashPlan).status==='ACTIVE')billingFail_('CONFIG_MISMATCH','Cash ALV -testisuunnitelma on kesken');
   return HtmlService.createTemplateFromFile('SmokeConsole').evaluate().setTitle('Suppilo – TEST-laskutus');
+}
+function includeInvoiceTemplateEditor_(){
+  return HtmlService.createHtmlOutputFromFile('InvoiceTemplateEditor').getContent();
 }
 function includeBillingClient_(){
   return HtmlService.createHtmlOutputFromFile('BillingClient').getContent();

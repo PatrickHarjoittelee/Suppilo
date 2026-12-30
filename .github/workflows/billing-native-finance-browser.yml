@@ -6,6 +6,7 @@ on:
       - 'billing/client/**'
       - 'billing/practice/**'
       - 'billing/server/SalesConsole.html'
+      - 'billing/server/InvoiceTemplateEditor.html'
       - 'tools/**'
       - 'tests/billing-native-finance.test.cjs'
       - '.github/workflows/billing-native-finance-browser.yml'
@@ -15,6 +16,7 @@ on:
       - 'billing/client/**'
       - 'billing/practice/**'
       - 'billing/server/SalesConsole.html'
+      - 'billing/server/InvoiceTemplateEditor.html'
       - 'tools/**'
       - 'tests/billing-native-finance.test.cjs'
       - '.github/workflows/billing-native-finance-browser.yml'
@@ -43,3 +45,4 @@ jobs:
           "$CHROMIUM" --version
           node tools/test-native-finance-browser.cjs
           node tools/test-billing-practice-browser.cjs
+          node tools/test-billing-template-browser.cjs

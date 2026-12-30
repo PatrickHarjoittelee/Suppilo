@@ -34,6 +34,11 @@ function billingRpc(request) {
     if(typeof BillingCashVatPurchases_!=='undefined'&&BillingCashVatPurchases_.routes.includes(request?.method))return BillingCashVatPurchases_.serve(request,env);
     if(BillingDelivery_.routes.includes(request?.method)){
       if(request.method==='pdf.archive')env.archive={find:id=>billingArchiveAdapter_().find(id),create:(id,html)=>billingArchiveAdapter_().create(id,html)};
+      if(request.method==='pdf.templateSample')env.previewPdf=html=>{
+        const blob=Utilities.newBlob(html,'text/html','laskupohja-testi.html').getAs('application/pdf'),bytes=blob.getBytes();
+        if(bytes.length<5||bytes.length>1500000||bytes[0]!==37||bytes[1]!==80||bytes[2]!==68||bytes[3]!==70)billingFail_('INTERNAL','Testi-PDF:n muodostusta ei voitu varmistaa');
+        return Utilities.base64Encode(bytes);
+      };
       return BillingDelivery_.serve(request,env);
     }
     if(BillingSubscriptions_.routes.includes(request?.method))return config.mode==='PROD'?billingError_('NOT_READY','Tuotannon automaatio ei ole käytössä',request):BillingSubscriptions_.serve(request,env);
