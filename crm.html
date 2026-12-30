@@ -1511,7 +1511,7 @@
 // Nostetaan tätä joka kerta kun crm.html muuttuu — helpottaa sen
 // tarkistamista onko selaimessa uusin versio vai vanha välimuistiin
 // jäänyt kopio. Näkyy kirjautumisruudussa ja Asetuksissa.
-const BUILD_ID = '2026-12-30.1';
+const BUILD_ID = '2026-12-30.2';
 applyDashboardThemeAttr();
 document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('.build-marker-text').forEach(el => el.textContent = 'Versio: '+BUILD_ID);
@@ -7628,15 +7628,25 @@ function dashboardShellSparaHtml() {
 // loppuosa tästä funktiosta — ja erityisesti renderDashboardUpcoming():in
 // sivutuslogiikka — ei tarvitse mitään teematietoisuutta ollenkaan.
 
-let timelineOffset=0, timelinePeriod='week';
+let timelineOffset=0, timelinePeriod='week', timelineHiddenSeries=new Set();
 function timelineNavigate(delta){timelineOffset+=delta;renderActivityTimeline();}
 function timelineSetPeriod(period){timelinePeriod=period;timelineOffset=0;renderActivityTimeline();}
+function timelineToggleSeries(idx){
+  if(timelineHiddenSeries.has(idx))timelineHiddenSeries.delete(idx);else timelineHiddenSeries.add(idx);
+  renderActivityTimeline();
+}
 function timelineDateKey(value){
   if(!value)return null;
   const d=new Date(value);
   if(!Number.isFinite(d.getTime()))return null;
   return new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Helsinki',year:'numeric',month:'2-digit',day:'2-digit'}).format(d);
 }
+// #183: 5 sarjaa — kaupan syntyminen jaettu automaattiseen (tekijä=null,
+// ks. initVirtualKaupat) ja manuaaliseen (tekijä asetettu — ChatGPT-
+// prospektointi, "Lisää tili" ja createProspectAccountsBatch käyttävät
+// kaikki samaa periaatetta: joku konkreettinen käyttäjä käynnisti sen).
+const TIMELINE_LABELS=['Automaattiset kaupat','Manuaaliset kaupat','Lähetetyt sähköpostit','Tehdyt puhelut','Muut valmiit tehtävät'];
+const TIMELINE_COLORS=['#42A5F5','#1E88E5','#4CAF50','#FFA726','#AB47BC'];
 function renderActivityTimeline(){
   const el=document.getElementById('dash-activity-timeline');if(!el)return;
   const now=new Date(),helsinkiToday=timelineDateKey(now),start=new Date(helsinkiToday+'T12:00:00');
@@ -7645,32 +7655,42 @@ function renderActivityTimeline(){
   const end=new Date(start);
   if(timelinePeriod==='week')end.setDate(end.getDate()+7);else end.setMonth(end.getMonth()+1);
   const days=[];
-  for(let d=new Date(start);d<end;d.setDate(d.getDate()+1))days.push({key:timelineDateKey(d),date:new Date(d),counts:[0,0,0,0]});
+  for(let d=new Date(start);d<end;d.setDate(d.getDate()+1))days.push({key:timelineDateKey(d),date:new Date(d),counts:[0,0,0,0,0]});
   const byKey=new Map(days.map(d=>[d.key,d]));
   const add=(value,idx)=>{const day=byKey.get(timelineDateKey(value));if(day)day.counts[idx]++;};
   const filtered=dashboardFilteredProspects();
   filtered.forEach(p=>{
     const acts=parseActs(p);
     const deals=acts.filter(a=>a.tyyppi==='kauppa');
-    // Kaupan syntyminen lasketaan kauppa-aktiviteetin aikaleimasta, ei tilin muokkausajasta.
-    deals.forEach(a=>add(a.created_at||p.created_at,0));
+    // Kaupan syntyminen lasketaan kauppa-aktiviteetin aikaleimasta, ei tilin
+    // muokkausajasta. tekijä puuttuu VAIN initVirtualKaupat-passiivitäytöstä
+    // (ei ketään konkreettista tekijää) — kaikki muut polut (ChatGPT-
+    // prospektointi, Lisää tili, createProspectAccountsBatch) asettavat sen.
+    deals.forEach(a=>add(a.created_at||p.created_at,a.tekija?1:0));
     acts.forEach(a=>{
-      if(a.tyyppi==='sahkoposti'&&a.tila==='Toimitettu')add(a.completed_at||a.sent_at||a.created_at,1);
-      if(a.tyyppi==='soitto'&&(a.done===true||a.tila==='Tavoitettu'))add(a.completed_at||a.updated_at||a.created_at,2);
-      if(a.tyyppi==='muu'&&(a.done===true||a.tila==='Valmis'))add(a.completed_at||a.updated_at||a.created_at,3);
+      if(a.tyyppi==='sahkoposti'&&a.tila==='Toimitettu')add(a.completed_at||a.sent_at||a.created_at,2);
+      // soitto: vain 'Tavoitettu' lasketaan toteutuneeksi — 'Vastaamaton' ym.
+      // jäävät tarkoituksella avoimiksi tehtäviksi uusintayritystä varten
+      // (ks. soiton tilakoneen oma kommentti), eikä niillä ole omaa
+      // tapahtuma-aikaleimaa erillään updated_at:sta jota #183 kieltää
+      // käyttämästä — siksi "soittoyritykset" ei ole tässä oma sarja.
+      if(a.tyyppi==='soitto'&&(a.done===true||a.tila==='Tavoitettu'))add(a.completed_at||a.created_at,3);
+      if(a.tyyppi==='muu'&&(a.done===true||a.tila==='Valmis'))add(a.completed_at||a.created_at,4);
     });
   });
-  // Sama tili_id-rajaus kuin dashboardActivityStats():ssa — reminderQueue
-  // ei kanna kampanjaa/segmenttiä itse.
-  const filteredIds=new Set(filtered.map(p=>p.spara_id));
-  reminderQueue.forEach(r=>{if(filteredIds.has(r.tili_id)&&['sent','delivered','toimitettu'].includes(String(r.status||'').toLowerCase()))add(r.sent_at||r.sentAt,1);});
-  const colors=['#42A5F5','#4CAF50','#FFA726','#AB47BC'],labels=['Uudet kaupat','Lähetetyt sähköpostit','Tehdyt puhelut','Muut valmiit tehtävät'];
-  const totals=[0,0,0,0];days.forEach(d=>d.counts.forEach((n,i)=>totals[i]+=n));
-  const max=Math.max(1,...days.map(d=>d.counts.reduce((a,b)=>a+b,0)));
+  // HUOM: reminderQueue'n lähetetyt viestit EIVÄT ole oma erillinen laskettava
+  // joukko — processOverdueReminders() kirjoittaa AINA myös 'sahkoposti'/
+  // 'Toimitettu'-aktiviteetin kun se merkitsee rivin 'sent':ksi (ainoa paikka
+  // joka tekee niin), joten erillinen reminderQueue-silmukka tässä olisi
+  // tuplalaskenta samasta tapahtumasta (#183: "ei tuplaannu").
+  const colors=TIMELINE_COLORS,labels=TIMELINE_LABELS;
+  const totals=[0,0,0,0,0];days.forEach(d=>d.counts.forEach((n,i)=>totals[i]+=n));
+  const visible=i=>!timelineHiddenSeries.has(i);
+  const max=Math.max(1,...days.map(d=>d.counts.reduce((a,b,i)=>a+(visible(i)?b:0),0)));
   const title=days.length?days[0].date.toLocaleDateString('fi-FI',{day:'numeric',month:'numeric'})+' – '+days[days.length-1].date.toLocaleDateString('fi-FI',{day:'numeric',month:'numeric',year:'numeric'}):'';
-  el.innerHTML='<div class="timeline-toolbar"><button onclick="timelineNavigate(-1)">‹</button><strong>'+title+'</strong><button onclick="timelineNavigate(1)">›</button><button onclick="timelineSetPeriod(\'week\')">Viikko</button><button onclick="timelineSetPeriod(\'month\')">Kuukausi</button><button onclick="timelineSetPeriod(\'week\')">Tämä viikko</button></div>'+
-    '<div class="timeline-chart">'+days.map(d=>'<div class="timeline-day" title="'+d.date.toLocaleDateString('fi-FI')+' — '+labels.map((x,i)=>x+': '+d.counts[i]).join(', ')+'"><div class="timeline-stack">'+d.counts.map((n,i)=>'<div class="timeline-segment" style="height:'+(n/max*145)+'px;background:'+colors[i]+'"></div>').join('')+'</div><div class="timeline-label">'+d.date.getDate()+'.</div></div>').join('')+'</div>'+
-    '<div class="timeline-legend">'+labels.map((x,i)=>'<span style="--legend-color:'+colors[i]+'">'+x+': <b>'+totals[i]+'</b></span>').join('')+'</div>';
+  el.innerHTML='<div class="timeline-toolbar"><button onclick="timelineNavigate(-1)">‹</button><strong>'+title+'</strong><button onclick="timelineNavigate(1)">›</button><button onclick="timelineSetPeriod(\'week\')">Viikko</button><button onclick="timelineSetPeriod(\'month\')">Kuukausi</button></div>'+
+    '<div class="timeline-chart">'+days.map(d=>'<div class="timeline-day" title="'+d.date.toLocaleDateString('fi-FI')+' — '+labels.map((x,i)=>x+': '+d.counts[i]).join(', ')+'"><div class="timeline-stack">'+d.counts.map((n,i)=>visible(i)?'<div class="timeline-segment" style="height:'+(n/max*145)+'px;background:'+colors[i]+'"></div>':'').join('')+'</div><div class="timeline-label">'+d.date.getDate()+'.</div></div>').join('')+'</div>'+
+    '<div class="timeline-legend">'+labels.map((x,i)=>'<span style="--legend-color:'+colors[i]+';cursor:pointer'+(visible(i)?'':';opacity:.4;text-decoration:line-through')+'" onclick="timelineToggleSeries('+i+')" title="Näytä/piilota sarja">'+x+': <b>'+totals[i]+'</b></span>').join('')+'</div>';
 }
 
 // Dashboard-välilehden oma projekti/toimiala-suodatin — monivalintainen,
