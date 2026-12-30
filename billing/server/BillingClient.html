@@ -500,6 +500,52 @@
       return { ok: true, data: JSON.parse(row.manifest_json) };
     }
 
+    // ── Ostoreskontra (#267): mock-vain-apumetodit, kuten account.summary/
+    // reskontra.summary — EI osa billing v1 -sopimusta. Ei vielä oikeaa
+    // Gmail/Drive-ajuria (ei Google-tiliä käytettävissä); tämä on
+    // täsmäytysosan (saapunut ostokuitti ↔ pankkitapahtuma, "leimaus")
+    // tietomalli ja logiikka, testattavissa synteettisellä aineistolla.
+    // source_channel lainaa #203:n TEST-harjoittelun evidence-sanaston
+    // (ORIGINAL/FORWARDED/REVIEWED_OVERRIDE) yhdenmukaisuuden vuoksi, mutta
+    // tämä taulu on tarkoitettu oikealle datalle myöhemmin, ei pelkkä
+    // harjoitussandbox.
+    function purchaseLedgerListReceipts(params) {
+      var p = params || {};
+      var rows = table('PurchaseReceipts').slice();
+      if (p.status) rows = rows.filter(function (r) { return r.status === p.status; });
+      rows.sort(function (a, b) { return (b.received_at || '').localeCompare(a.received_at || ''); });
+      return { ok: true, data: { items: rows } };
+    }
+    function purchaseLedgerListTransactions(params) {
+      var p = params || {};
+      var rows = table('BankTransactions').slice();
+      if (p.status) rows = rows.filter(function (r) { return r.status === p.status; });
+      rows.sort(function (a, b) { return (b.booking_date || '').localeCompare(a.booking_date || ''); });
+      return { ok: true, data: { items: rows } };
+    }
+    function purchaseLedgerMatch(params) {
+      var p = params || {};
+      var receipt = must('PurchaseReceipts', 'receipt_id', p.receipt_id, 'Ostokuittia ei löydy');
+      var tx = must('BankTransactions', 'transaction_id', p.transaction_id, 'Pankkitapahtumaa ei löydy');
+      if (receipt.version !== p.expected_receipt_version || tx.version !== p.expected_transaction_version) fail('CONFLICT', 'Kuitti tai pankkitapahtuma on muuttunut, hae tuore versio');
+      if (receipt.status !== 'UNMATCHED' || tx.status !== 'UNMATCHED') fail('CONFLICT', 'Kuitti tai pankkitapahtuma on jo täsmäytetty');
+      if (Number.isSafeInteger(receipt.amount_cents) && receipt.amount_cents !== tx.amount_cents) fail('VALIDATION', 'Kuitin ja pankkitapahtuman summat eivät täsmää');
+      var now = new Date().toISOString();
+      Object.assign(receipt, { status: 'MATCHED', matched_transaction_id: tx.transaction_id, matched_at: now, version: receipt.version + 1 });
+      Object.assign(tx, { status: 'MATCHED', matched_receipt_id: receipt.receipt_id, matched_at: now, version: tx.version + 1 });
+      return { ok: true, data: { receipt: receipt, transaction: tx } };
+    }
+    function purchaseLedgerUnmatch(params) {
+      var p = params || {};
+      var receipt = must('PurchaseReceipts', 'receipt_id', p.receipt_id, 'Ostokuittia ei löydy');
+      if (receipt.version !== p.expected_receipt_version) fail('CONFLICT', 'Kuitti on muuttunut, hae tuore versio');
+      if (receipt.status !== 'MATCHED') fail('CONFLICT', 'Kuitti ei ole täsmäytetty');
+      var tx = byId('BankTransactions', 'transaction_id', receipt.matched_transaction_id);
+      Object.assign(receipt, { status: 'UNMATCHED', matched_transaction_id: null, matched_at: null, version: receipt.version + 1 });
+      if (tx) Object.assign(tx, { status: 'UNMATCHED', matched_receipt_id: null, matched_at: null, version: tx.version + 1 });
+      return { ok: true, data: { receipt: receipt, transaction: tx || null } };
+    }
+
     var handlers = {
       'account.summary': accountSummary, 'reskontra.summary': reskontraSummary,
       'products.list': productsList, 'products.save': productsSave,
@@ -507,7 +553,9 @@
       'invoices.createDraft': invoicesCreateDraft, 'invoices.updateDraft': invoicesUpdateDraft,
       'invoices.preview': invoicesPreview, 'invoices.issue': invoicesIssue, 'invoices.abandonDraft': invoicesAbandonDraft,
       'payments.import': paymentsImport, 'payments.allocate': paymentsAllocate,
-      'exports.create': exportsCreate, 'exports.get': exportsGet
+      'exports.create': exportsCreate, 'exports.get': exportsGet,
+      'purchaseLedger.listReceipts': purchaseLedgerListReceipts, 'purchaseLedger.listTransactions': purchaseLedgerListTransactions,
+      'purchaseLedger.match': purchaseLedgerMatch, 'purchaseLedger.unmatch': purchaseLedgerUnmatch
     };
     // Sama taulukko kuin Core.gs:n roles-olio (vain ne metodit jotka mock
     // toteuttaa); client-mock ei ole serverin authorization-boundary.
