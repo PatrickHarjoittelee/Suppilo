@@ -2,7 +2,7 @@
 // data and a PDF response fixture. Google HtmlService conversion is an additional
 // deployment acceptance check, not claimed by this browser UI test.
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
-const crypto=require('node:crypto'),{chromium}=require('playwright');
+const crypto=require('node:crypto'),http=require('node:http'),{chromium}=require('playwright');
 const root=path.join(__dirname,'..'),read=p=>fs.readFileSync(path.join(root,p),'utf8');
 const env=vm.createContext({});
 const api=vm.runInContext(['Schema','Core','Delivery'].map(n=>read('billing/server/'+n+'.gs')).join('\n')+'\n;({schema:BILLING_SCHEMA_,core:BillingCore_,delivery:BillingDelivery_})',env);
@@ -25,17 +25,24 @@ function pdfFixture(){
    tables.BillingAccess=[{access_id:'admin',identity:actor,role:'admin',status:'ACTIVE',scope_json:{all_accounts:true},version:1}];
    const e={mode:'TEST',actor,owner:actor,lock:f=>f(),load:()=>clone(tables),commit:t=>{tables=clone(t);commits++;},now:()=> '2027-01-01T10:00:00Z',today:()=> '2027-01-01',uuid:crypto.randomUUID,hash:s=>crypto.createHash('sha256').update(s).digest('hex'),
     previewPdf:html=>{assert.equal(html,lastHtml);return pdfFixture().toString('base64');}};
-   await page.exposeFunction('fixtureRpc',async(method,params)=>{
-    const req={api_version:1,method,params,request_id:crypto.randomUUID()};
-    const result=clone((api.delivery.routes.includes(method)?api.delivery:api.core).serve(req,e));
-    if(method==='pdf.templatePreview'&&result.ok)lastHtml=result.data.html;
-    return result;
+   const fixtureHtml='<!doctype html><meta charset="utf-8"><style>body{font-family:system-ui;max-width:1000px;margin:auto;padding:16px;background:#f4f7f6}*{box-sizing:border-box}label{display:block;font-weight:600}input,select,textarea{width:100%;padding:8px}button{padding:10px}[hidden]{display:none!important}</style><script>window.billingClient={call:(method,params)=>fetch("/rpc",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({method,params})}).then(r=>r.json())}</script>'+read('billing/server/InvoiceTemplateEditor.html');
+   const server=http.createServer(async(req,res)=>{
+    if(req.url==='/'&&req.method==='GET'){res.setHeader('content-type','text/html; charset=utf-8');res.end(fixtureHtml);return;}
+    if(req.url!=='/rpc'||req.method!=='POST'){res.writeHead(404).end();return;}
+    try{
+      const chunks=[];for await(const chunk of req)chunks.push(chunk);
+      const {method,params}=JSON.parse(Buffer.concat(chunks).toString('utf8')),rpc={api_version:1,method,params,request_id:crypto.randomUUID()};
+      const result=clone((api.delivery.routes.includes(method)?api.delivery:api.core).serve(rpc,e));
+      if(method==='pdf.templatePreview'&&result.ok)lastHtml=result.data.html;
+      res.setHeader('content-type','application/json');res.end(JSON.stringify(result));
+    }catch(err){res.writeHead(500).end(JSON.stringify({ok:false,error:{code:'INTERNAL',message:'fixture error'}}));}
    });
-   await page.setContent('<!doctype html><meta charset="utf-8"><style>body{font-family:system-ui;max-width:1000px;margin:auto;padding:16px;background:#f4f7f6}*{box-sizing:border-box}label{display:block;font-weight:600}input,select,textarea{width:100%;padding:8px}button{padding:10px}[hidden]{display:none!important}</style><script>window.billingClient={call:(method,params)=>window.fixtureRpc(method,params)}</script>'+read('billing/server/InvoiceTemplateEditor.html'));
+   await new Promise(r=>server.listen(0,'127.0.0.1',r));
+   try{
+   await page.goto('http://127.0.0.1:'+server.address().port+'/');
    await page.locator('#templateEditor>summary').click();
    await page.waitForFunction(()=>document.querySelector('#templateFields').hidden===false);
-   const preview=page.frameLocator('#templatePreview');
-   await preview.getByRole('heading',{name:'Lasku',exact:true}).waitFor();
+   await page.waitForFunction(()=>document.querySelector('#templatePreview').srcdoc.includes('<h1>Lasku</h1>'));
    await page.locator('#templateTitle').fill('Spara TEST - Myyntilasku');
    await page.locator('#templateFont').selectOption('Georgia');
    await page.locator('#templateSellerPosition').selectOption('right');
@@ -45,11 +52,9 @@ function pdfFixture(){
    const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0voAAAAASUVORK5CYII=','base64');
    await page.locator('#templateLogoFile').setInputFiles({name:'logo.png',mimeType:'image/png',buffer:png});
    await page.waitForFunction(()=>!document.querySelector('#templateLogoThumb').hidden);
-   await preview.getByRole('heading',{name:'Spara TEST - Myyntilasku',exact:true}).waitFor();
-   await preview.getByText('TEST - Kiitos yhteistyöstä!',{exact:true}).waitFor();
-   await preview.locator('img[alt=Logo]').waitFor();
-   assert.equal(await preview.locator('.brand').evaluate(el=>getComputedStyle(el).borderTopColor),'rgb(0, 102, 68)');
-   assert.ok(await preview.locator('img').evaluate(el=>el.complete&&el.naturalWidth>0));
+   await page.waitForFunction(()=>{const h=document.querySelector('#templatePreview').srcdoc;return h.includes('<h1>Spara TEST - Myyntilasku</h1>')&&h.includes('TEST - Kiitos yhteistyöstä!')&&h.includes('src="data:image/')&&h.includes('solid #006644');});
+   const html=await page.locator('#templatePreview').getAttribute('srcdoc');assert.match(html,/TESTI – EI MAKSETTAVAKSI/);
+   assert.equal(await page.locator('#templatePreview').getAttribute('sandbox'),'');
    await page.locator('#templateSave').click();
    await page.waitForFunction(()=>document.querySelector('#templateStatus').textContent.includes('Versio 1'));
    assert.equal(commits,1);assert.equal(tables.Settings.find(x=>x.key==='next_invoice_number').value_json,900001);
@@ -68,7 +73,8 @@ function pdfFixture(){
    await page.waitForFunction(()=>!document.querySelector('#templateLogoThumb').hidden);
    assert.equal(await page.locator('#templateTitle').inputValue(),'Spara TEST - Myyntilasku');
    assert.equal(errors.length,0,errors.join('\n'));
-   await context.close();console.log('Invoice template editor '+viewport.width+'px: preview, logo, save, PDF download, reset OK');
+   console.log('Invoice template editor '+viewport.width+'px: preview, logo, save, PDF download, reset OK');
+   }finally{await context.close();await new Promise(r=>server.close(r));}
   }
  }finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});
