@@ -545,8 +545,39 @@
       return { ok: true, data: { receipt: receipt, transaction: tx || null } };
     }
 
+    // Kirjanpidon kuukausittaiset kuvaajat (myynti/kulut/ALV-saldo).
+    // HUOM: vat_balance_cents on YKSINKERTAISTETTU ARVIO (myyntilaskujen ALV
+    // miinus ostokuittien ALV), EI oikean kassaperusteisen ALV-moottorin
+    // (CashVatOpening.gs ym., yksityinen omistajan Apps Script -ketju)
+    // laskelma — sitä ei ole tuotu CRM:n mock-rajapintaan. UI:n pitää
+    // merkitä tämä selvästi, jotta sitä ei sekoiteta viralliseen
+    // ALV-ilmoitukseen.
+    function monthKey(dateStr) { return (dateStr || '').slice(0, 7) || null; }
+    function reportsFinancialMonthly() {
+      var months = {};
+      function bucket(m) {
+        if (!months[m]) months[m] = { month: m, sales_net_cents: 0, sales_vat_cents: 0, expenses_cents: 0, expenses_vat_cents: 0 };
+        return months[m];
+      }
+      table('Invoices').filter(function (i) { return i.state === 'ISSUED'; }).forEach(function (i) {
+        var m = monthKey(i.issue_date); if (!m) return;
+        var b = bucket(m); b.sales_net_cents += i.net_cents || 0; b.sales_vat_cents += i.vat_cents || 0;
+      });
+      table('PurchaseReceipts').forEach(function (r) {
+        if (!Number.isSafeInteger(r.amount_cents)) return; // summa ei vielä poimittu kuitista
+        var m = monthKey(r.received_at); if (!m) return;
+        var b = bucket(m); b.expenses_cents += r.amount_cents; b.expenses_vat_cents += r.vat_cents || 0;
+      });
+      var items = Object.keys(months).sort().map(function (m) {
+        var b = months[m];
+        return Object.assign({ vat_balance_cents: b.sales_vat_cents - b.expenses_vat_cents }, b);
+      });
+      return { ok: true, data: { items: items, vat_balance_is_estimate: true } };
+    }
+
     var handlers = {
       'account.summary': accountSummary, 'reskontra.summary': reskontraSummary,
+      'reports.financialMonthly': reportsFinancialMonthly,
       'products.list': productsList, 'products.save': productsSave,
       'invoices.list': invoicesList, 'invoices.get': invoicesGet, 'invoices.reminderCheck': invoiceReminderCheck,
       'invoices.createDraft': invoicesCreateDraft, 'invoices.updateDraft': invoicesUpdateDraft,
