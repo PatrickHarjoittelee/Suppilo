@@ -43,8 +43,8 @@
     "AuditLog":[],
     "ExportBatches":[],
     "PurchaseReceipts":[
-      {"receipt_id":"PR-TEST-1","supplier_name":"Testitoimittaja Oy","received_at":"2027-01-10","source_channel":"FORWARDED","evidence_sha256":null,"drive_file_id":null,"amount_cents":5000,"currency":"EUR","status":"UNMATCHED","matched_transaction_id":null,"matched_at":null,"notes":"","version":1},
-      {"receipt_id":"PR-TEST-2","supplier_name":"Toinen Toimittaja Oy","received_at":"2027-01-12","source_channel":"ORIGINAL","evidence_sha256":null,"drive_file_id":null,"amount_cents":null,"currency":"EUR","status":"UNMATCHED","matched_transaction_id":null,"matched_at":null,"notes":"Summa ei vielä poimittu","version":1}
+      {"receipt_id":"PR-TEST-1","supplier_name":"Testitoimittaja Oy","received_at":"2027-01-10","source_channel":"FORWARDED","evidence_sha256":null,"drive_file_id":null,"amount_cents":5000,"vat_cents":1008,"currency":"EUR","status":"UNMATCHED","matched_transaction_id":null,"matched_at":null,"notes":"","version":1},
+      {"receipt_id":"PR-TEST-2","supplier_name":"Toinen Toimittaja Oy","received_at":"2027-01-12","source_channel":"ORIGINAL","evidence_sha256":null,"drive_file_id":null,"amount_cents":null,"vat_cents":null,"currency":"EUR","status":"UNMATCHED","matched_transaction_id":null,"matched_at":null,"notes":"Summa ei vielä poimittu","version":1}
     ],
     "BankTransactions":[
       {"transaction_id":"BT-TEST-1","booking_date":"2027-01-11","amount_cents":5000,"counterparty":"Testitoimittaja Oy","reference":"","status":"UNMATCHED","matched_receipt_id":null,"matched_at":null,"source":"SYNTHETIC","version":1},
