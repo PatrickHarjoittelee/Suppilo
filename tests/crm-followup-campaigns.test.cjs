@@ -45,3 +45,27 @@ test('ordinary gate unchanged; campaign requires exact mode, durable reservation
  assert.match(src,/\['LAHETYS_KESKEN',claim\]/);
  assert.match(src,/\['LAHETETTY',now\]/);
 });
+
+test('warning exceptions are exact, scoped and never override a hard hold',()=>{
+ const warning={...deadlineRow,tila:'PIDOSSA',syy:'Varmennettu suora osoite puuttuu; varmennus puutteellinen'};
+ const account=['A1','ETJ+','','','TEST & Co'], contact=['Y1','A1','First Last','','','first@example.invalid'], verify=['Y1','','','verified','verified'];
+ const acts=[{tyyppi:'sahkoposti',tila:'Toimitettu',contactId:'Y1',teksti:'Lähetetty first@example.invalid',created_at:'2026-12-10T12:00:00Z'}], crm=['A1','Sovi tapaaminen','','','','',JSON.stringify(acts)];
+ assert.equal(deadline.warningOnly(warning),true);assert.equal(deadline.match(warning,dp,dc),false);
+ assert.equal(deadline.warningAuto(warning,acts,dc,time),true);
+ assert.equal(deadline.warningAuto({...warning,syy:'roolin yhteys energiavastuuseen epäselvä'},acts,dc,time),false);
+ assert.equal(deadline.priorDelivery(acts,{...dc,sahkoposti:'changed@example.invalid'},time),false);
+ assert.equal(deadline.priorDelivery([{...acts[0],created_at:'2026-12-31T12:00:00Z'}],dc,time),false);
+ assert.equal(deadline.freshMatch(warning,account,contact,verify,crm,dp,dc,time,true),true);
+ assert.equal(deadline.freshMatch(warning,account,contact,[],crm,dp,{...dc,email_status:'probable'},time,true),true);
+ for(const reason of ['Vastaus tai toimitusvirhe','Tänään jo lähetetty','tilillä varoitus','Aiempi rajaus tai kielto','Muistutus jonossa tai käsittelyssä','unknown']){
+  assert.equal(deadline.warningOnly({...warning,syy:warning.syy+'; '+reason}),false);
+  assert.equal(deadline.freshMatch({...warning,syy:warning.syy+'; '+reason},account,contact,verify,crm,dp,dc,time,true),false);
+ }
+ const bounced=['Y1','','','invalid','verified'];
+ assert.equal(deadline.freshMatch(warning,account,contact,bounced,crm,dp,dc,time,true),false);
+ for(const hardAct of [{thread:[{dir:'in'}]},{aihe:'Undeliverable'},{tyyppi:'sahkoposti',tila:'Toimitettu',created_at:'2026-12-31T10:00:00Z'}]){
+   assert.equal(deadline.freshMatch(warning,account,contact,verify,[...crm.slice(0,6),JSON.stringify([...acts,hardAct])],dp,dc,time,true),false);
+ }
+ assert.equal(deadline.match({...warning,sahkoposti:'info@example.invalid'},dp,{...dc,sahkoposti:'info@example.invalid'},true),false);
+ assert.notEqual(deadline.approvalKey(warning),deadline.approvalKey({...warning,sahkoposti:'changed@example.invalid'}));
+});

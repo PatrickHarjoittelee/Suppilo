@@ -8,7 +8,7 @@ await page.evaluate(({headers,recipientHeaders,templateHeaders})=>{
   allContacts=[{id:'Y1',tili_id:'A1',nimi:'First Last',sahkoposti:'first@example.invalid',contact_status:'verified',email_status:'verified'},{id:'Y2',tili_id:'A2',nimi:'Other Last',sahkoposti:'other@example.invalid',contact_status:'verified',email_status:'verified'}];
   emailTemplates=[{id:tid,nimi:'Deadline test',aihe:'Subject',sisalto:'<p>Preview</p>',closesAsLost:false}];
   const src={'Kampanjat!A:N':[headers,[cid,'TEST-kampanja','ETJ+','LUONNOS','owner@example.invalid','sender@example.invalid','2026-12-31','2026-12-31','Subject','<p>Preview</p>','No writes',tid,'T3','T10']],"'Kampanjan vastaanottajat'!A:K":[recipientHeaders,[cid,'A1','Y1','TEST & Co','First Last','CEO','first@example.invalid','LUONNOS','','2026-12-30','TEST'],[cid,'A2','Y2','Held Co','Other Last','CEO','other@example.invalid','PIDOSSA','Reply','2026-12-30','TEST2']],"'Sähköpostimallit'!A:F":[templateHeaders,[tid,'Deadline test','Subject','<p>Preview</p>','2026-12-31','0']],"Tilit!A:AB":[[],['A1','ETJ+','','Teollisuus','TEST & Co'],['A2','ETJ+','','Teollisuus','Held Co']],"'Yhteyshenkilöt'!A:H":[[],['Y1','A1','First Last','CEO','','first@example.invalid'],['Y2','A2','Other Last','CEO','','other@example.invalid']],"'Yhteyshenkilövarmennus'!A:J":[[],['Y1','','','verified','verified'],['Y2','','','verified','verified']],"'CRM-tila'!A:M":[[],['A1','Sovi tapaaminen','','','','','[]'],['A2','Sovi tapaaminen','','','','','[]']],"Muistutusjono!A:S":[[]]};
-  sheetGet=async range=>{if(!(range in src))throw Error('Unexpected read '+range);return src[range];};sheetPut=sheetAppend=async()=>{throw Error('Unexpected write');};window.confirm=()=>false;
+  window.__deadlineSource=src;sheetGet=async range=>{if(!(range in src))throw Error('Unexpected read '+range);return src[range];};sheetPut=sheetAppend=async()=>{throw Error('Unexpected write');};window.confirm=()=>false;
 },{headers:api.campaignHeaders,recipientHeaders:api.recipientHeaders,templateHeaders:api.templateHeaders});
 await page.getByRole('button',{name:'Lisää',exact:true}).click();await page.getByRole('button',{name:'Massalähetys'}).click();await page.evaluate(()=>{
   allProspects.push({spara_id:'E1',yritys_nimi:'Early Co',kampanja:'ETJ+',segmentti:'Palvelut',vaihe:'Kontaktoi',aktiviteetit:'[]'},{spara_id:'C1',yritys_nimi:'Closed Co',kampanja:'ETJ+',segmentti:'Palvelut',vaihe:'Sopimus syntynyt',aktiviteetit:'[]'},{spara_id:'O1',yritys_nimi:'Other Project',kampanja:'OTHER',segmentti:'Muu',vaihe:'Kontaktoi',aktiviteetit:'[]'});
@@ -27,8 +27,26 @@ assert.equal(await page.locator('#bulk-stage-options').getByText('Sopimus syntyn
 await page.locator('#bulk-sf-btn').click();await page.locator('#bulk-sf-panel').getByText('Valitse kaikki').click();
 assert.equal(await page.evaluate(()=>bulkEmailCandidateSet().eligible.length),0);
 await page.locator('#bulk-sf-btn').click();
-await page.locator('#bulk-deadline-mode').check();await page.locator('#bulk-preview').getByText('Lähetykseen valittu 1 / 1 kelvollista vastaanottajaa').waitFor();assert.equal(await page.locator('#bulk-reminders-enabled').isChecked(),false);
+await page.evaluate(()=>{
+ const src=window.__deadlineSource,cid='ETJ-FOLLOWUP-20261231';
+ for(const [id,n,reason,prior] of [['W1','Manual Warning','roolin yhteys energiavastuuseen epäselvä',false],['W2','Prior Warning','varmennus puutteellinen',true]]){
+  const company=n+' Co',person=n+' Person',cid2='Y'+id,email=id.toLowerCase()+'@example.invalid',acts=prior?[{tyyppi:'sahkoposti',tila:'Toimitettu',contactId:cid2,teksti:'Lähetetty '+email,created_at:'2026-12-01T10:00:00Z'}]:[];
+  allProspects.push({spara_id:id,yritys_nimi:company,kampanja:'ETJ+',segmentti:'Teollisuus',vaihe:'Sovi tapaaminen',aktiviteetit:JSON.stringify(acts)});
+  allContacts.push({id:cid2,tili_id:id,nimi:person,sahkoposti:email,contact_status:'probable',email_status:'probable'});
+  src["'Kampanjan vastaanottajat'!A:K"].push([cid,id,cid2,company,person,'Manager',email,'PIDOSSA',reason,'2026-12-30','TEST']);
+  src['Tilit!A:AB'].push([id,'ETJ+','','Teollisuus',company]);
+  src["'Yhteyshenkilöt'!A:H"].push([cid2,id,person,'Manager','',email]);
+  src["'CRM-tila'!A:M"].push([id,'Sovi tapaaminen','','','','',JSON.stringify(acts)]);
+ }
+ window.confirm=message=>message.startsWith('Hyväksytkö vain tähän kampanjaan');
+});
+await page.locator('#bulk-deadline-mode').check();await page.locator('#bulk-preview').getByText('Lähetykseen valittu 2 / 2 kelvollista vastaanottajaa').waitFor();assert.equal(await page.locator('#bulk-reminders-enabled').isChecked(),false);
 await page.locator('#bulk-stage-options').getByText('Sovi tapaaminen').click();
 await page.locator('#bulk-preview').getByText('Lähetykseen valittu 0 / 0 kelvollista vastaanottajaa').waitFor();
 await page.locator('#bulk-stage-options').getByText('Sovi tapaaminen').click();
-await page.locator('#bulk-preview').getByText('Lähetykseen valittu 1 / 1 kelvollista vastaanottajaa').waitFor();assert.equal(await page.locator('#bulk-preview').getByText('Held Co').isVisible(),false);await page.locator('#bulk-preview summary').click();await page.locator('#bulk-preview').getByText('Held Co').waitFor();await page.locator('#bulk-preview summary').click();await page.locator('#bulk-start-btn').click();await page.locator('#bulk-preview').getByText('Lähetykseen valittu 1 / 1 kelvollista vastaanottajaa').waitFor();assert.equal(await page.locator('#bulk-progress').isVisible(),false);assert.deepEqual(errors,[]);await page.close();console.log(width+'px actual CRM campaign preview passed');}}finally{await browser.close();server.close();}})().catch(e=>{console.error(e);server.close();process.exitCode=1;});
+await page.locator('#bulk-preview').getByText('Lähetykseen valittu 2 / 2 kelvollista vastaanottajaa').waitFor();assert.equal(await page.locator('#bulk-preview').getByText('Held Co').isVisible(),false);await page.locator('#bulk-preview summary').click();await page.locator('#bulk-preview').getByText('Held Co').waitFor();
+const held=page.locator('.bulk-rejected-row').filter({hasText:'Held Co'});assert.equal(await held.getByRole('button',{name:'✓ Hyväksy'}).isDisabled(),true);
+const manual=page.locator('.bulk-rejected-row').filter({hasText:'Manual Warning Co'});assert.equal(await manual.getByRole('button',{name:'✓ Hyväksy'}).isEnabled(),true);
+await manual.getByRole('button',{name:'✓ Hyväksy'}).click();
+await page.locator('#bulk-preview').getByText('Lähetykseen valittu 3 / 3 kelvollista vastaanottajaa').waitFor();
+await page.locator('#bulk-start-btn').click();await page.locator('#bulk-preview').getByText('Lähetykseen valittu 3 / 3 kelvollista vastaanottajaa').waitFor();assert.equal(await page.locator('#bulk-progress').isVisible(),false);assert.deepEqual(errors,[]);await page.close();console.log(width+'px actual CRM campaign preview passed');}}finally{await browser.close();server.close();}})().catch(e=>{console.error(e);server.close();process.exitCode=1;});

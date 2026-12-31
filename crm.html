@@ -1522,7 +1522,7 @@
 // Nostetaan tätä joka kerta kun crm.html muuttuu — helpottaa sen
 // tarkistamista onko selaimessa uusin versio vai vanha välimuistiin
 // jäänyt kopio. Näkyy kirjautumisruudussa ja Asetuksissa.
-const BUILD_ID = '2026-12-31.3';
+const BUILD_ID = '2026-12-31.4';
 applyDashboardThemeAttr();
 document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('.build-marker-text').forEach(el => el.textContent = 'Versio: '+BUILD_ID);
@@ -2503,7 +2503,7 @@ function openBulkEmailModal() {
     document.getElementById('bulk-email-modal').classList.remove('hidden');
     return;
   }
-  bulkDeadlineGeneration++; bulkDeadlineState=null; bulkDeadlineLoading=false;
+  bulkDeadlineGeneration++; bulkDeadlineState=null; bulkDeadlineLoading=false;bulkDeadlineApprovals.clear();
   const deadlineBox=document.getElementById('bulk-deadline-mode'); if(deadlineBox){deadlineBox.checked=false; deadlineBox.disabled=!window.SuppiloDeadlineBulk?.liveDay();}
   for(const id of ['bulk-projekti','bulk-template']) document.getElementById(id).disabled=false;
   bulkExcludedContactIds.clear();
@@ -2564,6 +2564,7 @@ function openBulkEmailAccount(sid) {
 // Kanbanin kb-sf-*-suodattimella.
 let bulkSegmenttiFilter = new Set();
 let bulkSelectedStages = new Set();
+const bulkDeadlineApprovals=new Map();
 function renderBulkStageOptions(){
   const panel=document.getElementById('bulk-stage-options');if(!panel)return;
   panel.innerHTML=VAIHE_AVOIN.map(stage=>`<label class="bulk-sf-item" style="padding:5px 8px;white-space:normal"><input type="checkbox" ${bulkSelectedStages.has(stage)?'checked':''} onchange="toggleBulkStageOption(${esc(JSON.stringify(stage))})">${esc(stage)}</label>`).join('');
@@ -2782,11 +2783,11 @@ function bulkStageSelected(p){const stage=bulkCurrentDealStage(p);return VAIHE_A
 function bulkEligibleAccount(p){
   const stage=bulkCurrentDealStage(p);
   if(!bulkStageSelected(p))return false;
-  return !bulkDeadlineState||!!window.SuppiloDeadlineBulk?.accountAllowed({...p,vaihe:stage})&&bulkDeadlineState.rows.get(p.spara_id)?.tila==='LUONNOS';
+  return !bulkDeadlineState||!!window.SuppiloDeadlineBulk?.accountAllowed({...p,vaihe:stage})&&(bulkDeadlineState.rows.get(p.spara_id)?.tila==='LUONNOS'||bulkDeadlineState.rows.get(p.spara_id)?._warningApproved===true);
 }
 function bulkDeadlineContactAllowed(p,c){
   const a=window.SuppiloDeadlineBulk, row=bulkDeadlineState?.rows.get(p.spara_id);
-  return !!a?.liveDay()&&a.match(row,{...p,vaihe:bulkCurrentDealStage(p)},c)&&!a.suppressed(parseActs(p))&&!reminderQueue.some(r=>r.tili_id===p.spara_id&&['pending','processing'].includes(r.status));
+  return !!a?.liveDay()&&a.match(row,{...p,vaihe:bulkCurrentDealStage(p)},c,!!row?._warningApproved)&&!a.suppressed(parseActs(p))&&!reminderQueue.some(r=>r.tili_id===p.spara_id&&['pending','processing'].includes(r.status));
 }
 async function readBulkDeadline(){
   const a=window.SuppiloDeadlineBulk, u=window.SuppiloFollowupCampaigns;
@@ -2800,16 +2801,34 @@ async function readBulkDeadline(){
   const raw=rawIndex(rr,r=>r[0]+'|'+r[1]), accounts=rawIndex(ar,r=>r[0]), people=rawIndex(contacts,r=>r[0]), verified=rawIndex(verify,r=>r[0]), states=rawIndex(crm,r=>r[0]);
   const rows=new Map(campaign.recipients.map(r=>[r.tili_id,{...r,_row:raw.get(a.ID+'|'+r.tili_id)?.row}]));
   for(const [id,row] of rows){
-    if(row.tila!=='LUONNOS')continue;
+    if(row.tila!=='LUONNOS'&&!a.warningOnly(row))continue;
     const p=allProspects.find(p=>p.spara_id===id), c=allContacts.find(c=>c.tili_id===id&&c.id===row.contact_id);
     const account=accounts.get(id),contact=people.get(row.contact_id),v=verified.get(row.contact_id),state=states.get(id);
-    if(!p||!c||!a.freshMatch(row,account?.r,contact?.r,v?.r,state?.r,p,c,new Date())||queue.some(q=>q[1]===id&&['pending','processing'].includes(q[9]))){row.tila='PIDOSSA';row.syy='Ajantasainen vaihe, osoite, vastaus tai muistutus ei täsmää';}
+    const queued=queue.some(q=>q[1]===id&&['pending','processing'].includes(q[9]));
+    const warning=a.warningOnly(row);
+    const valid=p&&c&&!queued&&a.freshMatch(row,account?.r,contact?.r,v?.r,state?.r,p,c,new Date(),warning);
+    if(warning){
+      row._canApprove=!!valid;
+      if(valid){
+        let acts=[];try{acts=JSON.parse(state.r[6]||'[]');}catch{}
+        row._autoWarning=a.warningAuto(row,acts,c,new Date());
+        row._warningApproved=row._autoWarning||bulkDeadlineApprovals.get(id)===a.approvalKey(row);
+      }
+    }else if(!valid){row.tila='PIDOSSA';row.syy='Ajantasainen vaihe, osoite, vastaus tai muistutus ei täsmää';}
   }
   return {campaign,rows,accounts,people,verified,states};
 }
+function approveBulkDeadlineWarning(accountId,contactId,event){
+  event?.stopPropagation();
+  const a=window.SuppiloDeadlineBulk,row=bulkDeadlineState?.rows.get(accountId);
+  if(!a?.liveDay()||!row?._canApprove||row.contact_id!==contactId||!a.warningOnly(row))return;
+  if(!confirm(`Hyväksytkö vain tähän kampanjaan vastaanottajan ${row.nimi} / ${row.yritys} ( ${row.sahkoposti} )?\n\n${row.syy}\n\nVarmista, että henkilö ja osoite ovat oikeat ja viesti liittyy hänen työtehtäväänsä. CRM-varmennustietoja ei muuteta.`))return;
+  bulkDeadlineApprovals.set(accountId,a.approvalKey(row));row._warningApproved=true;bulkRejectedDetailsOpen=true;
+  updateBulkEmailPreview();
+}
 async function toggleBulkDeadline(){
   const box=document.getElementById('bulk-deadline-mode'), run=++bulkDeadlineGeneration;
-  if(!box.checked){bulkDeadlineState=null;bulkDeadlineLoading=false;bulkSelectedStages=new Set(BULK_ELIGIBLE_STAGES);renderBulkStageOptions();for(const id of ['bulk-projekti','bulk-template'])document.getElementById(id).disabled=false;document.getElementById('bulk-template').value='';bulkEmailProjectChanged();return;}
+  if(!box.checked){bulkDeadlineApprovals.clear();bulkDeadlineState=null;bulkDeadlineLoading=false;bulkSelectedStages=new Set(BULK_ELIGIBLE_STAGES);renderBulkStageOptions();for(const id of ['bulk-projekti','bulk-template'])document.getElementById(id).disabled=false;document.getElementById('bulk-template').value='';bulkEmailProjectChanged();return;}
   bulkDeadlineLoading=true;updateBulkEmailPreview();
   try{
     const data=await readBulkDeadline();if(run!==bulkDeadlineGeneration||!box.checked)return;
@@ -2834,11 +2853,16 @@ async function toggleBulkDeadline(){
 async function claimBulkDeadline(p,c,runId){
   const a=window.SuppiloDeadlineBulk, d=bulkDeadlineState, r=d.rows.get(p.spara_id);
   const ri=r?._row, ai=d.accounts.get(p.spara_id)?.row, ci=d.people.get(c.id)?.row, vi=d.verified.get(c.id)?.row, si=d.states.get(p.spara_id)?.row;
-  if(![ri,ai,ci,vi,si].every(Number.isInteger)||!a.liveDay())throw new Error('Kampanjan määräaika tai rivit eivät täsmää.');
-  const ranges=[`'Kampanjan vastaanottajat'!A${ri}:K${ri}`,`Tilit!A${ai}:S${ai}`,`'Yhteyshenkilöt'!A${ci}:F${ci}`,`'Yhteyshenkilövarmennus'!A${vi}:J${vi}`,`'CRM-tila'!A${si}:M${si}`];
+  const warning=!!r?._warningApproved;
+  if(![ri,ai,ci,si].every(Number.isInteger)||(!warning&&!Number.isInteger(vi))||!a.liveDay())throw new Error('Kampanjan määräaika tai rivit eivät täsmää.');
+  const ranges=[`'Kampanjan vastaanottajat'!A${ri}:K${ri}`,`Tilit!A${ai}:U${ai}`,`'Yhteyshenkilöt'!A${ci}:F${ci}`,Number.isInteger(vi)?`'Yhteyshenkilövarmennus'!A${vi}:J${vi}`:"'Yhteyshenkilövarmennus'!A:J",`'CRM-tila'!A${si}:M${si}`];
+  if(warning)ranges.push('Muistutusjono!A:J');
   const query=ranges.map(x=>'ranges='+encodeURIComponent(x)).join('&');
-  const batch=await apiGet('/values:batchGet?'+query);const [row,account,person,verify,crm]=batch.valueRanges.map(x=>x.values?.[0]||[]);
-  if(row[0]!==a.ID||row[1]!==p.spara_id||row[2]!==c.id||row[7]!=='LUONNOS'||a.norm(row[6])!==a.norm(c.sahkoposti)||!a.freshMatch(r,account,person,verify,crm,p,c,new Date()))throw new Error('Kampanjarivi muuttui tai vastaanottajaa ei enää voi kontaktoida.');
+  const batch=await apiGet('/values:batchGet?'+query);const [row,account,person,verifyRaw,crm]=batch.valueRanges.map(x=>x.values?.[0]||[]);
+  const verify=Number.isInteger(vi)?verifyRaw:(batch.valueRanges[3].values||[]).find(x=>x[0]===c.id)||[];
+  const queued=warning&&(batch.valueRanges[5]?.values||[]).some(q=>q[1]===p.spara_id&&['pending','processing'].includes(q[9]));
+  const validStatus=warning?(row[7]==='PIDOSSA'&&row[8]===r.syy&&(r._autoWarning?a.warningAuto(r,JSON.parse(crm[6]||'[]'),c,new Date()):bulkDeadlineApprovals.get(p.spara_id)===a.approvalKey(r))):row[7]==='LUONNOS';
+  if(row[0]!==a.ID||row[1]!==p.spara_id||row[2]!==c.id||!validStatus||queued||a.norm(row[6])!==a.norm(c.sahkoposti)||row[3]!==r.yritys||row[4]!==r.nimi||!a.freshMatch(r,account,person,verify,crm,p,c,new Date(),warning))throw new Error('Kampanjarivi muuttui tai vastaanottajaa ei enää voi kontaktoida.');
   const claim='LAHETYS_KESKEN '+runId;
   await sheetPut(`'Kampanjan vastaanottajat'!H${ri}:I${ri}`,[['LAHETYS_KESKEN',claim]]);
   const check=(await sheetGet(`'Kampanjan vastaanottajat'!A${ri}:I${ri}`))[0];
@@ -2872,6 +2896,7 @@ function bulkEmailCandidateSet() {
   const segmentAccounts=allProspects.filter(p=>p.kampanja===projekti && bulkSegmenttiFilter.has((p.segmentti||'').trim()));
   const stageAccounts=segmentAccounts.filter(bulkStageSelected);
   const accounts=stageAccounts.filter(bulkEligibleAccount);
+  if(bulkDeadlineState)accounts.sort((a,b)=>Number(!!bulkDeadlineState.rows.get(a.spara_id)?._warningApproved)-Number(!!bulkDeadlineState.rows.get(b.spara_id)?._warningApproved));
   const excludedByStage=segmentAccounts.length-stageAccounts.length;
   const excludedByCampaign=stageAccounts.length-accounts.length;
   const eligible=[], rejected=[], seenEmails=new Set();
@@ -2885,7 +2910,7 @@ function bulkEmailCandidateSet() {
     const segmentti=(p.segmentti||'').trim();
     const key=bulkCampaignKey(projekti,segmentti,templateId);
     const accountContacts=allContacts.filter(c=>c.tili_id===p.spara_id);
-    const contacts=accountContacts.filter(c=>isDirectContactEmail(c)&&(!bulkDeadlineState||bulkDeadlineContactAllowed(p,c))); 
+    const contacts=accountContacts.filter(c=>bulkDeadlineState?bulkDeadlineContactAllowed(p,c):isDirectContactEmail(c));
     if (!contacts.length) {
       accountsWithoutDirect++;
       if (!accountContacts.length) rejected.push({p,c:null,reason:'yhteyshenkilö puuttuu'});
@@ -2924,7 +2949,7 @@ function updateBulkEmailPreview() {
   }
   const rows=x.selected.map(({p,c})=>`
     <div class="bulk-recipient-row">
-      <span class="bulk-recipient-main"><strong>${esc(p.yritys_nimi)}</strong> — ${esc(c.nimi)}</span>
+      <span class="bulk-recipient-main"><strong>${esc(p.yritys_nimi)}</strong> — ${esc(c.nimi)}${bulkDeadlineState?.rows.get(p.spara_id)?._warningApproved?' <span style="font-size:10px;color:var(--text2)">'+(bulkDeadlineState.rows.get(p.spara_id)._autoWarning?'Aiemmin lähetetty nykyosoitteeseen':'Hyväksytty tähän kampanjaan')+'</span>':''}</span>
       <span class="bulk-recipient-email">${esc(c.sahkoposti)}</span>
       <span class="bulk-recipient-actions">
         <button type="button" class="btn btn-ghost btn-sm" onclick="openBulkEmailAccount(${esc(JSON.stringify(p.spara_id))})" title="Avaa ${esc(p.yritys_nimi)} tarkistettavaksi">Avaa →</button>
@@ -2932,12 +2957,14 @@ function updateBulkEmailPreview() {
       </span>
     </div>`).join('');
   const rejectedRows=(x.rejected||[]).map(({p,c,reason})=>{
-    const canApprove=!bulkDeadlineState && !!c && isManuallyVerifiableContact(c);
+    const manualDeadline=!!bulkDeadlineState?.rows.get(p.spara_id)?._canApprove;
+    const canApprove=!!c&&(bulkDeadlineState?manualDeadline:isManuallyVerifiableContact(c));
+    const action=bulkDeadlineState?`approveBulkDeadlineWarning(${esc(JSON.stringify(p.spara_id))},${esc(JSON.stringify(c?.id||''))},event)`:`approveBulkRejectedContact(${esc(JSON.stringify(c?.id||''))},event)`;
     return `<div class="bulk-recipient-row bulk-rejected-row">
       <span class="bulk-recipient-main"><strong>${esc(p.yritys_nimi)}</strong>${c?' — '+esc(c.nimi||''):''}</span>
       <span class="bulk-recipient-email">${c?.sahkoposti?esc(c.sahkoposti)+' · ':''}<span class="bulk-rejected-reason">${esc(reason)}</span></span>
       <span class="bulk-rejected-actions">
-        <button type="button" class="btn btn-ghost btn-sm" ${canApprove?`onclick="approveBulkRejectedContact(${esc(JSON.stringify(c.id))},event)"`:'disabled title="Korjaa nimi tai sähköpostiosoite ensin"'}>✓ Hyväksy</button>
+        <button type="button" class="btn btn-ghost btn-sm" ${canApprove?`onclick="${action}"`:'disabled title="Varsinainen lähetysesto tai vastaanottajatieto ei täsmää"'}>✓ Hyväksy</button>
         <button type="button" class="btn btn-ghost btn-sm" onclick="openBulkEmailAccount(${esc(JSON.stringify(p.spara_id))})">Korjaa →</button>
       </span>
     </div>`;
@@ -12498,7 +12525,7 @@ async function saveGlobalTask() {
           </div>
           <div class="form-group full">
             <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="bulk-deadline-mode" onchange="toggleBulkDeadline()"> ETJ+ määräaikamuistutus: myös aiemmin kontaktoidut (31.12.2026)</label>
-            <div style="font-size:11px;color:var(--text2)">Käyttää tarkistettua tämän päivän kampanjalistaa. Ei ohita poissulkuja, vastauksia tai lähetettyjä viestejä eikä muuta kauppavaiheita. Muistutukset valitaan erikseen.</div>
+            <div style="font-size:11px;color:var(--text2)">Käyttää tarkistettua tämän päivän kampanjalistaa. Aiempi lähetys samaan osoitteeseen voi riittää; pelkän varoituksen voi hyväksyä erikseen. Ei ohita todellisia lähetysestoja eikä muuta kauppavaiheita. Muistutukset valitaan erikseen.</div>
           </div>
           <div class="form-group full">
             <label>Sähköpostimalli</label>
@@ -13094,7 +13121,7 @@ async function saveGlobalTask() {
 <script src="etj-contract.js?v=2026-10-28.1"></script>
 <script src="media-seuranta.js?v=2026-11-07.1"></script>
 <script src="crm-followup-campaigns.js?v=2026-12-31.2"></script>
-<script src="crm-deadline-bulk.js?v=2026-12-31.2"></script>
+<script src="crm-deadline-bulk.js?v=2026-12-31.4"></script>
 <!-- Laskutus (#205, ks. docs/billing/README.md) — sama lataustapa kuin
      yllä: tavallinen script pääsovelluksen jälkeen, ei iframeä/moduulia.
      billingClient ei oletuksena kytke mockia eikä oikeaa palvelua.
