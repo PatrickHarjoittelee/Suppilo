@@ -31,6 +31,11 @@ const root=path.join(__dirname,'../billing/practice');
  await page.getByRole('button',{name:'Hyväksy TEST-kirjaus',exact:true}).click();await page.getByText('TEST-ostokirjaus hyväksytty.',{exact:true}).waitFor();
  await page.locator('#purchaseDetail').getByText('vähennettävä ALV (laskennallinen TEST) 13,50',{exact:false}).waitFor();
  await page.getByRole('button',{name:'Kirjanpito',exact:true}).click();await page.locator('#daybook table').waitFor();await page.locator('#ledger').getByText('Vakuutuskulut · TEST-KULU-OMA-001',{exact:true}).waitFor();
+ assert.match(await page.locator('#monthlySummary').innerText(),/Kirjattu myynti \(netto\)[\s\S]*0,00/);
+ assert.match(await page.locator('#monthlySummary').innerText(),/Kirjatut kulut \(netto\)[\s\S]*200,00/);
+ await page.goto(origin+'/index.html#journal');await page.reload();await page.getByText('Harjoitusjakso valmis.',{exact:false}).waitFor();assert.equal(await page.locator('#journal').isVisible(),true);assert.equal(await page.locator('#monthlySummary').isVisible(),true);
+ await page.goto(origin+'/index.html#buy');await page.reload();await page.getByText('Harjoitusjakso valmis.',{exact:false}).waitFor();assert.equal(await page.locator('#buy').isVisible(),true);
+
  await page.reload();await page.getByText('Harjoitusjakso valmis.',{exact:false}).waitFor();await page.getByRole('button',{name:'Ostolaskut',exact:true}).click();await page.locator('#purchaseList button').first().waitFor();assert.equal(await page.locator('#purchaseList button').count(),2);assert.equal(await page.locator('#incomingList .box').count(),3);
  await page.locator('#reset').click();await page.getByText('Harjoitusjakso nollattu.',{exact:true}).waitFor();assert.equal(await page.locator('#purchaseList button').count(),0);assert.equal(await page.locator('#incomingList .box').count(),0);
  // Manual statement with deliberate mismatch, explicit save, receipt link
