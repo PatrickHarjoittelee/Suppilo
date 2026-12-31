@@ -3268,16 +3268,31 @@ async function assertBulkSenderAvailable(token,expectedSender=normalizedEmailAdd
   if(localStorage.getItem(bulkSenderHoldKey()))throw new Error('Lähettäjätilin rajoitus havaittu. Tarkista Exchange-ylläpidossa; ei automaattista jatkamista.');
   if(Number(localStorage.getItem(bulkSenderBackoffKey()))>Date.now())throw new Error('Outlook pyysi odottamaan (Retry-After). Erää ei jatketa automaattisesti.');
   const since=new Date(Date.now()-24*60*60*1000).toISOString();
-  let next='https://graph.microsoft.com/v1.0/me/messages?$filter='+encodeURIComponent('receivedDateTime ge '+since)+'&$select=subject,body,bodyPreview,from,sender&$top=100';
-  // Read only the bounded recent mailbox report window, using existing Mail.Read.
+  let next='https://graph.microsoft.com/v1.0/me/messages?$filter='+encodeURIComponent('receivedDateTime ge '+since)+'&$select=id,subject,bodyPreview,from,sender&$top=100';
+  // Minimize mailbox reads: metadata/preview only for the bounded recent
+  // window. Read a full body only for a recognized system-generated NDR
+  // whose preview does not already establish the sender restriction.
+  const safety=window.SuppiloMailSafety;let detailsRead=0;
   for(let page=0;next && page<20;page++){
-    const u=new URL(next);if(u.origin!=='https://graph.microsoft.com'||!u.pathname.startsWith('/v1.0/'))throw Error('Outlook-tarkistus epäonnistui.');
+    const u=new URL(next),fields=(u.searchParams.get('$select')||'').split(',').sort().join(',');if(u.origin!=='https://graph.microsoft.com'||u.pathname!=='/v1.0/me/messages'||fields!=='bodyPreview,from,id,sender,subject')throw Error('Outlook-tarkistus jäi epävarmaksi.');
     const r=await fetch(next,{headers:{Authorization:`Bearer ${token}`}});
     if(!r.ok)throw await graphSubmissionError(r);
     const data=await r.json();if(!Array.isArray(data.value))throw Error('Outlook-tarkistuksen tulos puuttuu.');
     if(expectedSender!==normalizedEmailAddress(microsoftAccount?.username))throw Error('Outlook-lähettäjä vaihtui.');
-    if(data.value.some(m=>window.SuppiloMailSafety.isSystemSenderRestriction(m))){
-      localStorage.setItem(bulkSenderHoldKey(),'1');throw new Error('Microsoftin lähettäjätilin rajoitus 550 5.1.8 havaittu. Ei automaattista jatkamista.');
+    for(const m of data.value){
+      if(!safety.isSystemDeliveryNotice(m))continue;
+      let blocked=safety.isSystemSenderRestriction({subject:m.subject,bodyPreview:m.bodyPreview,from:m.from,sender:m.sender});
+      if(!blocked){
+        if(!m.id||++detailsRead>50)throw Error('Outlookin toimitusvirhetarkistus jäi kesken. Erää ei lähetetä.');
+        const detail=await fetch('https://graph.microsoft.com/v1.0/me/messages/'+encodeURIComponent(m.id)+'?$select=id,subject,body,from,sender',{headers:{Authorization:`Bearer ${token}`}});
+        if(!detail.ok)throw await graphSubmissionError(detail);
+        const report=await detail.json();
+        if(expectedSender!==normalizedEmailAddress(microsoftAccount?.username)||report?.id!==m.id||!safety.isSystemDeliveryNotice(report)||typeof report.body?.content!=='string')throw Error('Outlookin toimitusvirheraportin tarkistus jäi kesken.');
+        blocked=safety.isSystemSenderRestriction(report);
+      }
+      if(blocked){
+        localStorage.setItem(bulkSenderHoldKey(),'1');throw new Error('Microsoftin 550 5.1.8 toimitusvirhe havaittu. Lähettäjätilin nykytila on tarkistettava ylläpidossa; ei automaattista jatkamista.');
+      }
     }
     next=data['@odata.nextLink']||null;
   }

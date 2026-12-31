@@ -8,12 +8,14 @@
   function isDeliveryNotice(text){
     return isSenderRestriction(text)||/^(undeliverable|ei voitu toimittaa|delivery status notification|non-delivery report)\b/i.test(String(text||'').trim());
   }
-  function isSystemSenderRestriction(message){
+  function isSystemDeliveryNotice(message){
     const subject=String(message?.subject||'').trim();
     if(!/^(undeliverable|ei voitu toimittaa|delivery status notification|non-delivery report|toimitus epäonnistui)\b/i.test(subject))return false;
     const addresses=[message?.from?.emailAddress?.address,message?.sender?.emailAddress?.address].map(norm);
-    if(!addresses.some(a=>/^(microsoftExchange[0-9a-f]{12,}|postmaster|mailer-daemon)@/i.test(a)))return false;
-    return isSenderRestriction([subject,message?.bodyPreview,message?.body?.content].join(' '));
+    return addresses.some(a=>/^(microsoftExchange[0-9a-f]{12,}|postmaster|mailer-daemon)@/i.test(a));
+  }
+  function isSystemSenderRestriction(message){
+    return isSystemDeliveryNotice(message)&&isSenderRestriction([message?.subject,message?.bodyPreview,message?.body?.content].join(' '));
   }
   function retryUntil(value,now=Date.now()){
     const raw=String(value||'').trim();if(!raw)return 0;
@@ -37,7 +39,7 @@
     if(!hasVerifiedDelivery(original))return 'Alkuperäisen viestin toimitusta ei ole vahvistettu; ei lähetetä';
     return 'Alkuperäinen toimitus vahvistettu; jatkoviesti edellyttää erillistä tarkistusta';
   }
-  const api={isSenderRestriction,isSystemSenderRestriction,isDeliveryNotice,retryUntil,hasVerifiedDelivery,reminderHoldReason,isIncidentTemplate,isIncidentReminder,knownFailure,matchesOriginal};
+  const api={isSenderRestriction,isSystemDeliveryNotice,isSystemSenderRestriction,isDeliveryNotice,retryUntil,hasVerifiedDelivery,reminderHoldReason,isIncidentTemplate,isIncidentReminder,knownFailure,matchesOriginal};
   if(typeof module!=='undefined'&&module.exports){module.exports=api;return;}
   root.SuppiloMailSafety=api;
 })(typeof window==='undefined'?globalThis:window);

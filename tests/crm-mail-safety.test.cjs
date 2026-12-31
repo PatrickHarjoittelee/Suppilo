@@ -21,7 +21,7 @@ test('sender restriction and delivery notices are not contacts replying',()=>{
  assert.equal(api.isDeliveryNotice('Ei voitu toimittaa: TEST'),true);assert.equal(api.isDeliveryNotice('Undeliverable: TEST'),true);
  assert.equal(api.isDeliveryNotice('Kiitos kiinnostavasta viestistä'),false);
  const notice={subject:'Undeliverable: TEST',bodyPreview:'550 5.1.8 Access denied, bad outbound sender',from:{emailAddress:{address:'postmaster@example.invalid'}}};
- assert.equal(api.isSystemSenderRestriction(notice),true);assert.equal(api.isSystemSenderRestriction({...notice,from:{emailAddress:{address:'human@example.invalid'}}}),false);assert.equal(api.isSystemSenderRestriction({...notice,subject:'FW: quoted information'}),false);
+ assert.equal(api.isSystemDeliveryNotice(notice),true);assert.equal(api.isSystemDeliveryNotice({...notice,bodyPreview:'generic notice'}),true);assert.equal(api.isSystemSenderRestriction({...notice,bodyPreview:'generic notice'}),false);assert.equal(api.isSystemSenderRestriction(notice),true);assert.equal(api.isSystemSenderRestriction({...notice,from:{emailAddress:{address:'human@example.invalid'}}}),false);assert.equal(api.isSystemSenderRestriction({...notice,subject:'FW: quoted information'}),false);
 });
 test('Retry-After seconds and HTTP date; no automatic replay path',()=>{
  const now=Date.parse('2026-12-31T12:00:00Z');assert.equal(api.retryUntil('120',now),now+120000);assert.equal(api.retryUntil('Thu, 31 Dec 2026 12:05:00 GMT',now),now+300000);assert.equal(api.retryUntil('invalid',now),0);
@@ -39,4 +39,11 @@ test('exact campaign and known failures are held; unrelated ordinary reminder pa
  assert.match(worker,/await assertBulkSenderAvailable\(token,sender\)/);assert.match(worker,/normalizedEmailAddress\(r.sender_email\)!==sender/);assert.match(worker,/createAndSendGraphMessage/);assert.match(worker,/maybeCreateSoittoyritysTask/);
  assert.match(src,/if\(reminderIncidentHold\(r\)\)/);assert.match(src,/const initialStatus=incident\?'blocked':'pending'/);
  assert.match(src,/if\(deadline\|\|window.SuppiloMailSafety.isIncidentTemplate\(x.templateId\)\)/);
+});
+
+test('provider preflight reads metadata and preview before an exact bounded NDR body',()=>{
+ const check=src.slice(src.indexOf('async function assertBulkSenderAvailable('),src.indexOf('async function startBulkEmailSend()'));
+ assert.match(check,/\$select=id,subject,bodyPreview,from,sender/);assert.doesNotMatch(check,/\$select=id,subject,body,bodyPreview/);
+ assert.match(check,/if\(!safety.isSystemDeliveryNotice\(m\)\)continue;/);assert.match(check,/if\(!blocked\)\{[\s\S]*?detailsRead>50[\s\S]*?encodeURIComponent\(m.id\)/);
+ assert.match(check,/report\?\.id!==m.id[\s\S]*?typeof report.body\?\.content!=='string'/);assert.match(check,/if\(next\)throw/);assert.match(check,/fields!=='bodyPreview,from,id,sender,subject'/);assert.match(check,/if\(!detail.ok\)throw/);
 });

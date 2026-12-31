@@ -69,11 +69,19 @@ await page.evaluate(async()=>{
  const sel=document.getElementById('bulk-template');sel.append(new Option('Ordinary','ORDINARY'));sel.value='ORDINARY';
  const p=allProspects[0],c=allContacts[0];bulkEmailCandidateSet=()=>({projekti:'ETJ+',segments:new Set(['Teollisuus']),stages:new Set(['Sovi tapaaminen']),templateId:'ORDINARY',selected:[{p,c}],remindersEnabled:false});
  saveBulkEmailRule=async()=>{};
- window.fetch=async url=>{if(!String(url).startsWith('https://graph.microsoft.com/v1.0/me/messages?'))throw Error('Unexpected request');return {ok:true,json:async()=>({value:[{subject:'Undeliverable: TEST',from:{emailAddress:{address:'postmaster@example.invalid'}},body:{content:'550 5.1.8 Access denied, bad outbound sender AS(42004)'}}]})};};
+ window.__ndrReads=[];
+ const ndr={id:'NDR-TEST',subject:'Undeliverable: TEST',from:{emailAddress:{address:'postmaster@example.invalid'}}};
+ window.fetch=async url=>{
+  const u=new URL(String(url));__ndrReads.push([u.pathname,u.searchParams.get('$select')]);
+  if(u.pathname==='/v1.0/me/messages')return {ok:true,json:async()=>({value:[{id:'HUMAN',subject:'Undeliverable: quoted text',from:{emailAddress:{address:'human@example.invalid'}},bodyPreview:'550 5.1.8 bad outbound sender'}, {...ndr,bodyPreview:'Delivery failed'}]})};
+  if(u.pathname==='/v1.0/me/messages/NDR-TEST')return {ok:true,json:async()=>({...ndr,body:{content:'550 5.1.8 Access denied, bad outbound sender AS(42004)'}})};
+  throw Error('Unexpected request');
+ };
  await startBulkEmailSend();
 });
-await page.locator('#bulk-progress').getByText(/lähettäjätilin rajoitus 550 5.1.8 havaittu/).waitFor();
+await page.locator('#bulk-progress').getByText(/550 5.1.8 toimitusvirhe havaittu/).waitFor();
 assert.deepEqual(await page.evaluate(()=>[__sends,__writes,!!localStorage.getItem(bulkSenderHoldKey())]),[0,0,true]);
+assert.deepEqual(await page.evaluate(()=>__ndrReads),[['/v1.0/me/messages','id,subject,bodyPreview,from,sender'],['/v1.0/me/messages/NDR-TEST','id,subject,body,from,sender']]);
 // A different safe synthetic sender stays eligible. A failed original and
 // an unknown affected campaign original keep their exact pending rows. An
 // ordinary second reminder is accepted once and still creates its call task.
