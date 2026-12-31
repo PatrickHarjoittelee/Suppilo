@@ -79,6 +79,14 @@ const server=http.createServer((req,res)=>{
    assert.equal(await page.locator('#sales-workspace-tabs').isVisible(),true);
    await page.evaluate(()=>{resetWorkspaceSession();currentUserEmail='owner@example.invalid';restoreWorkspacePreference();});
    assert.equal(await page.locator('#finance-workspace-tabs').isVisible(),true);
+   await page.locator('.tab[data-tab="ostoreskontra"]').click();
+   assert.match(await page.locator('#ostoreskontra-body').innerText(),/Tuotantoyhteys odottaa käyttöönottoa/);
+   assert.equal(await page.getByRole('link',{name:'Avaa TEST-kuittien kohdistus'}).getAttribute('href'),'billing/practice/index.html?v=20270101.1#buy');
+   assert.equal(await page.getByRole('link',{name:'Avaa TEST-tiliotteet'}).getAttribute('href'),'billing/practice/index.html?v=20270101.1#bank');
+   await page.locator('.tab[data-tab="kirjanpito"]').click();
+   assert.match(await page.locator('#kirjanpito-body').innerText(),/Tuotantoyhteys odottaa käyttöönottoa/);
+   assert.equal(await page.getByRole('link',{name:'Avaa TEST-kuukausiyhteenveto'}).getAttribute('href'),'billing/practice/index.html?v=20270101.1#journal');
+   await page.locator('.tab[data-tab="reskontra"]').click();
    await page.getByRole('tab',{name:'Myyntilaskut'}).waitFor();
    assert.match(await page.locator('[data-native-finance] .status').innerText(),/TEST-rajapintaa ei ole vielä julkaistu/);
    assert.equal(await page.locator('[data-native-finance] input#search').count(),0);
