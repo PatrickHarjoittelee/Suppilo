@@ -10,3 +10,38 @@ test('duplicates, absent contact, and held rows never become draft',()=>{const d
 test('unknown tokens and closes-deal templates cannot render',()=>{const c=snap()[0];c.steps[0].template.sisalto='{{unknown}}';assert.throws(()=>api.renderTemplate(c,0,row));c.steps[0].template.sisalto='<p>Normal</p>';c.steps[0].template.sulkee_kaupan='1';assert.throws(()=>api.renderTemplate(c,0,row));});
 test('expiry is Helsinki midnight even when local date differs',()=>{const c=snap()[0];assert.equal(api.hasExpired(c,new Date('2026-12-31T21:59:59Z')),false);assert.equal(api.hasExpired(c,new Date('2026-12-31T22:00:00Z')),true);});
 test('existing first-contact gate and no campaign send-side effects',()=>{const crm=fs.readFileSync(require('node:path').join(__dirname,'../crm.html'),'utf8'),code=fs.readFileSync(require('node:path').join(__dirname,'../crm-followup-campaigns.js'),'utf8');assert.match(crm,/BULK_ELIGIBLE_STAGES=new Set\(\['Tietojenkeruu','Kontaktoi'\]\)/);assert.match(crm,/openFollowupCampaigns\(\);closeQuickAdd\(\)/);assert.doesNotMatch(code,/sheetPut\(|sheetAppend\(|createAndSendGraphMessage\(|enqueueReminderSeries\(|saveCrmState\(/);});
+const deadline=require('../crm-deadline-bulk.js');
+const deadlineRow={tila:'LUONNOS',tili_id:'A1',contact_id:'Y1',yritys:'TEST & Co',nimi:'First Last',sahkoposti:'first@example.invalid'};
+const dp={spara_id:'A1',kampanja:'ETJ+',vaihe:'Sovi tapaaminen',yritys_nimi:'TEST & Co'};
+const dc={id:'Y1',nimi:'First Last',sahkoposti:'first@example.invalid',contact_status:'verified',email_status:'verified'};
+const time=new Date('2026-12-31T12:00:00Z');
+test('deadline permits earlier contact only for exact reviewed open record',()=>{
+ assert.equal(deadline.match(deadlineRow,dp,dc),true);
+ for(const patch of [{vaihe:'Ei juuri nyt'},{vaihe:'Sopimus syntynyt'},{kampanja:'Kumppanit'}])assert.equal(deadline.match(deadlineRow,{...dp,...patch},dc),false);
+ for(const tila of ['PIDOSSA','LAHETYS_KESKEN','LAHETETTY'])assert.equal(deadline.match({...deadlineRow,tila},dp,dc),false);
+ assert.equal(deadline.match(deadlineRow,dp,{...dc,sahkoposti:'changed@example.invalid'}),false);
+ assert.equal(deadline.match(deadlineRow,dp,{...dc,email_status:'probable'}),false);
+});
+test('deadline suppresses same-day sends, replies and delivery failures, not older successful contacts',()=>{
+ assert.equal(deadline.suppressed([{tyyppi:'sahkoposti',tila:'Toimitettu',created_at:'2026-09-10T12:00:00Z'}],time),false);
+ assert.equal(deadline.suppressed([{tyyppi:'sahkoposti',tila:'Toimitettu',created_at:'2026-12-30T22:00:00Z'}],time),true);
+ assert.equal(deadline.suppressed([{thread:[{dir:'in'}]}],time),true);
+ assert.equal(deadline.suppressed([{aihe:'Undeliverable'}],time),true);
+ assert.equal(deadline.liveDay(new Date('2026-12-31T22:00:00Z')),false);
+});
+test('fresh preflight checks actual CRM, account, contact and verification rows',()=>{
+ const account=['A1','ETJ+','','','TEST & Co'], contact=['Y1','A1','First Last','','','first@example.invalid'], verify=['Y1','','','verified','verified'], crm=['A1','Sovi tapaaminen','','','','','[]'];
+ assert.equal(deadline.freshMatch(deadlineRow,account,contact,verify,crm,dp,dc,time),true);
+ assert.equal(deadline.freshMatch(deadlineRow,account,contact,verify,['A1','Ei juuri nyt'],dp,dc,time),false);
+ assert.equal(deadline.freshMatch(deadlineRow,account,contact,['Y1','','','probable','verified'],crm,dp,dc,time),false);
+ assert.equal(deadline.freshMatch(deadlineRow,account,contact,verify,crm,dp,dc,new Date('2026-12-31T22:00:00Z')),false);
+});
+test('ordinary gate unchanged; campaign requires exact mode, durable reservation before send and no stage mutation',()=>{
+ const src=fs.readFileSync(require('node:path').join(__dirname,'../crm.html'),'utf8');
+ assert.match(src,/BULK_ELIGIBLE_STAGES=new Set\(\['Tietojenkeruu','Kontaktoi'\]\)/);
+ assert.match(src,/const reservation=deadline\?await claimBulkDeadline\(p,c,runId\):null;[\s\S]*?const created=await createAndSendGraphMessage/);
+ assert.match(src,/if\(!deadline\)advanceDealToSoviTapaaminen/);
+ assert.match(src,/if\(!deadline\)await saveBulkEmailRule/);
+ assert.match(src,/\['LAHETYS_KESKEN',claim\]/);
+ assert.match(src,/\['LAHETETTY',now\]/);
+});
