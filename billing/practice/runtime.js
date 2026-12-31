@@ -57,6 +57,9 @@ function upgrade(x){
  for(const a of getExpenseAccounts(x))if(!policy.journal_chart_accounts.some(c=>c.code===a.code))policy.journal_chart_accounts.push({code:a.code,active:true});
  policy.practice_expense_by_purchase??={};
  x.practiceBank??=[];
+ x.practiceStatements??=[];
+ if(!Array.isArray(x.practiceStatements)||x.practiceStatements.length>12)throw Error('TEST-tiliotteet eivät kelpaa.');
+ policy.bank_import_preview_test_enabled=true;
  return x;
 }
 const validDate=d=>/^2027-\d\d-\d\d$/.test(d)&&!isNaN(Date.parse(d))&&new Date(d+'T00:00:00Z').toISOString().slice(0,10)===d;
@@ -79,7 +82,7 @@ function create(storage,uuid,locks){
  }
  const save=x=>storage.setItem(KEY,JSON.stringify(x));
  const serial=fn=>locks.request(KEY,fn);
- const allow=/^(accounts\.(get|search)|invoices\.(list|get|createDraft|updateDraft|preview|issue|creditDraft|abandonDraft)|account\.summary|reskontra\.summary|payments\.import|operations\.get|accounting\.(journalConfig|cashVatEventProposals|approveCashVatEvent|cashVatTestJournal|cashVatBankProposal|approveCashVatBank|cashVatBankReconciliation|cashVatPurchaseList|recordCashVatPurchase|recordCashVatPurchasePayment|recordCashVatPurchaseCredit|cashVatPurchaseProposals|approveCashVatPurchaseEvent|cashVatPurchaseJournal|cashVatMonthlyReconciliation|purchaseIntakeList|purchaseIntakeGet|recordPurchaseIntake|matchPurchaseIntakeBank))$/;
+ const allow=/^(accounts\.(get|search)|invoices\.(list|get|createDraft|updateDraft|preview|issue|creditDraft|abandonDraft)|account\.summary|reskontra\.summary|payments\.import|operations\.get|accounting\.(journalConfig|cashVatEventProposals|approveCashVatEvent|cashVatTestJournal|cashVatBankProposal|approveCashVatBank|cashVatBankReconciliation|cashVatPurchaseList|recordCashVatPurchase|recordCashVatPurchasePayment|recordCashVatPurchaseCredit|cashVatPurchaseProposals|approveCashVatPurchaseEvent|cashVatPurchaseJournal|cashVatMonthlyReconciliation|purchaseIntakeList|purchaseIntakeGet|recordPurchaseIntake|matchPurchaseIntakeBank|previewCashVatBankStatement))$/;
  function perform(method,params={},x=read(),persist=true){
    if(!allow.test(method))throw Error('Toiminto ei kuulu paikalliseen harjoitukseen.');
    const request={api_version:1,request_id:uuid(),method,params},env={mode:'TEST',actor:ACTOR,owner:ACTOR,uuid,hash,now:()=>x.date+'T10:00:00Z',today:()=>x.date,lock:f=>f(),load:()=>clone(x.tables),commit:t=>{x.tables=clone(t);if(persist)save(x);},crm:{getCrmAccount:id=>clone(accounts.find(a=>a.spara_id===id)||null),getCrmContact:()=>null,getCrmDeal:()=>null,searchAccounts:q=>accounts.filter(a=>[a.yritys_nimi,a.spara_id,a.y_tunnus].some(v=>v.toLowerCase().includes(q.toLowerCase()))).map(a=>({account_id:a.spara_id,name:a.yritys_nimi,tax_id:a.y_tunnus}))}};
@@ -89,7 +92,7 @@ function create(storage,uuid,locks){
     const allowed=c?[c.buyer,...(i.account_id===ACCOUNT?[legacyBuyer]:[])]:[];
     if(!allowed.some(b=>BillingCore_.canonical(params.patch.buyer_snapshot_json)===BillingCore_.canonical(b)))throw Error('Vain laskun oma harjoitusasiakas.');
    }
-   const result=BillingCashVatPurchases_.routes.includes(method)?BillingCashVatPurchases_.serve(request,env):BillingPurchaseIntake_.routes.includes(method)?BillingPurchaseIntake_.serve(request,env):BillingCore_.serve(request,env);
+   const result=method==='accounting.previewCashVatBankStatement'?BillingCashVatImportPreview_.serve(request,env):BillingCashVatPurchases_.routes.includes(method)?BillingCashVatPurchases_.serve(request,env):BillingPurchaseIntake_.routes.includes(method)?BillingPurchaseIntake_.serve(request,env):BillingCore_.serve(request,env);
    if(!result.ok)throw Error(result.error.message+' ('+result.error.code+')');
    return result.data;
  }
@@ -148,8 +151,8 @@ function create(storage,uuid,locks){
    x.practiceBank.push(b);save(x);return clone(b);
   });
  }
- function matchBank(intake_id,transaction_id){
-  return serial(()=>{const x=read(),b=x.practiceBank.find(v=>v.external_transaction_id===transaction_id),i=x.tables.CashPurchaseIntake.find(v=>v.intake_id===intake_id);
+ function matchBankState(x,intake_id,transaction_id){
+   const b=x.practiceBank.find(v=>v.external_transaction_id===transaction_id),i=x.tables.CashPurchaseIntake.find(v=>v.intake_id===intake_id);
    if(!b||!i?.purchase_id||i.review_status!=='LINKED_AP_TEST')throw Error('Hyväksy ensin ostotosite ja valitse TEST-pankkitapahtuma.');
    const existing=x.tables.CashPurchaseIntakeBank.find(v=>v.external_transaction_id===transaction_id);
    if(existing&&existing.intake_id!==intake_id)throw Error('Pankkitapahtuma on jo täsmäytetty toiseen tositteeseen.');
@@ -157,10 +160,78 @@ function create(storage,uuid,locks){
    if(b.amount_cents>open||i.document_kind==='RECEIPT'&&b.amount_cents!==open)throw Error('Pankkisumma ei täsmää avoimeen kuittiin tai laskuun.');
    const m=perform('accounting.matchPurchaseIntakeBank',{intake_id,bank:b,confirm_review:true,review_reason:'Synteettinen kohdistus'},x,false);
    const p=perform('accounting.recordCashVatPurchasePayment',{purchase_id:i.purchase_id,payment:b,confirm_review:true,review_reason:'Synteettinen täsmäytetty ostomaksu'},x,false);
-   save(x);return {match:m.bank_match,event:p.event,duplicate:m.duplicate&&p.duplicate};
+   return {match:m.bank_match,event:p.event,duplicate:m.duplicate&&p.duplicate};
+ }
+ function matchBank(intake_id,transaction_id){return serial(()=>{const x=read(),r=matchBankState(x,intake_id,transaction_id);save(x);return r;});}
+ // Statement records are only local, unposted synthetic source drafts. The
+ // exact canonical engine remains the authority for balance and identity.
+ const header='external_transaction_id;booking_date;value_date;amount_cents;reference;booking_status;reversal_indicator';
+ const monthOK=m=>/^2027-(0[1-9]|1[0-2])$/.test(m);
+ function lastDay(month){if(!monthOK(month))throw Error('Valitse harjoituskuukausi.');return new Date(Date.UTC(2027,Number(month.slice(5)),0)).toISOString().slice(0,10);}
+ function previousMonth(month){return month==='2027-01'?null:'2027-'+String(Number(month.slice(5))-1).padStart(2,'0');}
+ function statementMeta(x,meta){
+  const {month,end,opening_cents,closing_cents}=meta;
+  if(!monthOK(month)||!validDate(end)||end.slice(0,7)!==month||end>x.date)throw Error('Tiliotteen päättymispäivä ei saa olla harjoituspäivän jälkeen.');
+  return {statement_id:'SYNTHETIC-STATEMENT-'+month,external_account_key:BANK,currency:'EUR',period_start:month+'-01',period_end:end,opening_balance_cents:opening_cents,closing_balance_cents:closing_cents};
+ }
+ const quote=s=>'"'+String(s??'').replace(/"/g,'""')+'"';
+ function statementCSV(rows){
+  if(!Array.isArray(rows)||rows.length>200)throw Error('Tiliotteelle mahtuu enintään 200 TEST-tapahtumaa.');
+  return [header,...rows.map(r=>[r.external_transaction_id,r.booking_date,r.value_date,r.amount_cents,r.reference||'', 'BOOK',String(r.reversal_indicator===true)].map(quote).join(';'))].join('\n');
+ }
+ function statementPreview(x,meta,rows,raw=null,delimiter=';'){
+  const statement=statementMeta(x,meta),text=raw??statementCSV(rows);
+  const result=perform('accounting.previewCashVatBankStatement',{format:'CSV',text,delimiter,statement},x,false);
+  const prior=x.practiceStatements.find(s=>s.month===previousMonth(meta.month)),previousClosing=prior&&prior.end===lastDay(prior.month)&&prior.reconciled?prior.closing_cents:null;
+  const openingMatches=prior?previousClosing!=null&&previousClosing===meta.opening_cents:true;
+  const foreign=new Set(x.practiceStatements.filter(s=>s.month!==meta.month).flatMap(s=>s.rows.map(r=>r.external_transaction_id.toUpperCase())));
+  const old=x.practiceStatements.find(s=>s.month===meta.month);
+  const locked=!!old&&(x.practiceStatements.some(s=>s.month>meta.month)||old.rows.some(r=>x.tables.Payments.some(p=>p.external_transaction_id.toUpperCase()===r.external_transaction_id.toUpperCase())||x.tables.CashPurchaseIntakeBank.some(p=>p.external_transaction_id.toUpperCase()===r.external_transaction_id.toUpperCase())));
+  if(result.transactions.some(r=>foreign.has(r.external_transaction_id.toUpperCase())))throw Error('Sama pankkitapahtumatunnus on jo toisen kuukauden tiliotteella.');
+  if(result.transactions.some(r=>x.practiceBank.some(b=>b.external_transaction_id.toUpperCase()===r.external_transaction_id.toUpperCase()&&(b.external_transaction_id!==r.external_transaction_id||b.amount_cents!==-r.amount_cents||b.booking_date!==r.booking_date||b.value_date!==r.value_date||(b.reference??null)!==(r.reference??null)))))throw Error('Sama TEST-pankkitapahtuma on jo eri sisällöllä.');
+  return {...result,previousClosing,priorIncomplete:!!prior&&previousClosing==null,openingMatches,locked,reviewReady:result.ready_for_owner_review&&openingMatches};
+ }
+ function normalizedRows(result,rows){
+  return result.transactions.map((r,n)=>{
+   const description=rows?.[n]?.description||'';
+   if(typeof description!=='string'||description.length>160||/[\x00-\x1f]/.test(description))throw Error('TEST-selitteen enimmäispituus on 160 merkkiä.');
+   return {external_transaction_id:r.external_transaction_id,booking_date:r.booking_date,value_date:r.value_date,amount_cents:r.amount_cents,reference:r.reference??'',reversal_indicator:r.reversal_indicator,description};
   });
  }
- return {rpc,receive,accept,chooseExpense,addExpense,simulateBank,matchBank,read:()=>serial(()=>clone(read())),setDate:d=>serial(()=>{if(!validDate(d))throw Error('Valitse päivä vuodelta 2027.');const x=read();if(d<x.date)throw Error('Harjoituspäivää ei siirretä taaksepäin; nollaa jakso tarvittaessa.');x.date=d;save(x);}),reset:()=>serial(()=>{storage.removeItem(KEY);})};
+ function statementStatus(month){return serial(()=>{const x=read();if(!monthOK(month))throw Error('Valitse harjoituskuukausi.');const saved=x.practiceStatements.find(s=>s.month===month),prior=x.practiceStatements.find(s=>s.month===previousMonth(month)),previousClosing=prior&&prior.reconciled&&prior.end===lastDay(prior.month)?prior.closing_cents:null;return {saved:clone(saved??null),previousClosing,priorIncomplete:!!prior&&previousClosing==null,latestEnd:[lastDay(month),x.date].sort()[0],preview:saved?statementPreview(x,saved,saved.rows):null};});}
+ function previewStatement(meta,rows){return serial(()=>statementPreview(read(),meta,rows));}
+ function importStatement(meta,text,delimiter){return serial(()=>{const result=statementPreview(read(),meta,null,text,delimiter);return {rows:normalizedRows(result),preview:result};});}
+ function saveStatement(meta,rows){return serial(()=>{
+  const x=read(),p=statementPreview(x,meta,rows),old=x.practiceStatements.find(s=>s.month===meta.month),clean=normalizedRows(p,rows),data={month:meta.month,end:meta.end,opening_cents:meta.opening_cents,closing_cents:meta.closing_cents,rows:clean,reconciled:p.reviewReady,source_hash:p.statement_hash};
+  if(!old&&x.practiceStatements.some(s=>s.month>meta.month))throw Error('Myöhempi TEST-tiliote on jo tallennettu. Harjoittele aikajärjestyksessä.');
+  if(p.priorIncomplete)throw Error('Täydennä ja täsmäytä ensin edellisen kuukauden TEST-tiliote.');
+  if(!p.openingMatches)throw Error('Alkusaldo ei täsmää edelliseen TEST-loppusaldoon.');
+  if(p.locked&&BillingCore_.canonical(old)!==BillingCore_.canonical(data))throw Error('Tiliote on lukittu kohdistusten tai myöhempien kuukausien vuoksi. Käytä erillistä oikaisua.');
+  x.practiceStatements=x.practiceStatements.filter(s=>s.month!==meta.month);x.practiceStatements.push(data);save(x);return p;
+ });}
+ function matchStatement(month,transaction_id,{intake_id,invoice_id}={}){
+  return serial(()=>{const x=read(),s=x.practiceStatements.find(v=>v.month===month);if(!s)throw Error('Tallenna TEST-tiliote ensin.');
+   const p=statementPreview(x,s,s.rows),r=p.transactions.find(v=>v.external_transaction_id===transaction_id);
+   if(!p.reviewReady||!r||r.status!=='NEW_REVIEW'||r.reversal_indicator||r.booking_date!==r.value_date)throw Error('Tapahtuma ei ole valmis tavalliseen TEST-kohdistukseen. Tarkista saldo ja tapahtuma.');
+   if(r.amount_cents<0&&intake_id&&!invoice_id){
+    if(r.reference&&!/^SYNTHETIC-[A-Za-z0-9._:-]+$/.test(r.reference))throw Error('Ostomaksun viitteen on oltava synteettinen TEST-viite.');
+    const b={source:'SYNTHETIC',external_account_key:BANK,external_transaction_id:r.external_transaction_id,amount_cents:-r.amount_cents,booking_date:r.booking_date,value_date:r.value_date,reference:r.reference,evidence_id:r.external_transaction_id,evidence_sha256:r.source_hash};
+    if(!x.practiceBank.some(v=>v.external_transaction_id===r.external_transaction_id))x.practiceBank.push(b);
+    const result=matchBankState(x,intake_id,r.external_transaction_id);save(x);return result;
+   }
+   if(r.amount_cents>0&&invoice_id&&!intake_id){
+    const i=x.tables.Invoices.find(v=>v.invoice_id===invoice_id),ref=String(r.reference||'').replace(/\s/g,'');
+    if(!i||i.state!=='ISSUED'||i.kind!=='INVOICE'||!ref||ref!==i.reference||r.booking_date<i.issue_date)throw Error('Valitse viitteeltään vastaava vahvistettu TEST-myyntilasku.');
+    const open=perform('invoices.list',{account_id:i.account_id},x,false).items.find(v=>v.invoice_id===invoice_id)?.balance_cents;
+    if(!Number.isSafeInteger(open)||open<r.amount_cents)throw Error('Maksu ylittää avoimen saatavan.');
+    const result=perform('payments.import',{source:'SYNTHETIC',batch_id:'TEST-STATEMENT-'+month,transactions:[{external_account_key:BANK,external_transaction_id:r.external_transaction_id,amount_cents:r.amount_cents,booking_date:r.booking_date,value_date:r.value_date,reference:ref}]},x,false);
+    if(result.accepted.length!==1||result.unmatched.length||!x.tables.PaymentAllocations.some(a=>a.payment_id===result.accepted[0]&&a.invoice_id===invoice_id&&a.amount_cents===r.amount_cents))throw Error('Maksu ei kohdistunut yksiselitteisesti.');
+    save(x);return result;
+   }
+   throw Error('Valitse tapahtuman suuntaa vastaava TEST-tosite.');
+  });
+ }
+ return {rpc,receive,accept,chooseExpense,addExpense,simulateBank,matchBank,statementStatus,previewStatement,importStatement,saveStatement,matchStatement,read:()=>serial(()=>clone(read())),setDate:d=>serial(()=>{if(!validDate(d))throw Error('Valitse päivä vuodelta 2027.');const x=read();if(d<x.date)throw Error('Harjoituspäivää ei siirretä taaksepäin; nollaa jakso tarvittaessa.');x.date=d;save(x);}),reset:()=>serial(()=>{storage.removeItem(KEY);})};
 }
 return {create,key:KEY,account:ACCOUNT,bank:BANK,buyer:clone(buyer),seller:clone(seller),companies:clone(companies),supplierName,expenseAccounts:clone(expenseAccounts),getExpenseAccounts,expenseName,selectedExpense,hash};
 })();

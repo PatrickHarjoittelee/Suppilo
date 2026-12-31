@@ -118,3 +118,55 @@ test('new named expense account survives reload and appears on the actual journa
  await assert.rejects(reload.chooseExpense(id,second.code),/Kirjattua/);
  const report=await reload.rpc('accounting.cashVatMonthlyReconciliation',{period_id:'2027-01'});assert.equal(report.packet.deductible_input_vat_cents,0);await reload.reset();assert.equal((await reload.read()).practiceExpenseAccounts.length,0);
 });
+
+test('monthly manual TEST statement reconciles integer cents, persists and links exact synthetic documents only with explicit review',async()=>{
+ const {P,a,map}=fixture(),sale=(await issue(a,P)).invoice;
+ const intake=(await a.receive(P.account,10000,'RECEIPT',1350)).intake;
+ const buy=(await a.accept(intake.intake_id)).purchase;
+ await a.setDate('2027-01-31');
+ const meta={month:'2027-01',end:'2027-01-31',opening_cents:100000,closing_cents:100700};
+ const rows=[
+  {external_transaction_id:'SYNTHETIC-SALE-1',booking_date:'2027-01-01',value_date:'2027-01-01',amount_cents:12550,reference:sale.reference,description:'TEST-myynnin suoritus'},
+  {external_transaction_id:'SYNTHETIC-PURCHASE-1',booking_date:'2027-01-02',value_date:'2027-01-02',amount_cents:-11350,reference:'',description:'TEST-osto'},
+  {external_transaction_id:'SYNTHETIC-BANK-FEE-1',booking_date:'2027-01-30',value_date:'2027-01-30',amount_cents:-500,reference:'',description:'TEST-pankkikulu'}
+ ];
+ const before=JSON.stringify((await a.read()).tables);
+ const p=await a.previewStatement(meta,rows);
+ assert.equal(p.calculated_closing_cents,100700);assert.equal(p.balance_difference_cents,0);assert.equal(p.reviewReady,true);assert.equal(p.review_required_count,3);assert.equal(p.can_apply,false);
+ assert.equal(JSON.stringify((await a.read()).tables),before);
+ await assert.rejects(a.matchStatement(meta.month,rows[0].external_transaction_id,{invoice_id:sale.invoice_id}),/Tallenna/);
+ const invalid=await a.saveStatement({...meta,closing_cents:100701},rows);assert.equal(invalid.reviewReady,false);
+ await assert.rejects(a.matchStatement(meta.month,rows[0].external_transaction_id,{invoice_id:sale.invoice_id}),/ei ole valmis/);
+ await a.saveStatement(meta,rows);assert.equal((await a.statementStatus(meta.month)).saved.reconciled,true);
+ assert.equal(JSON.stringify((await a.read()).tables),before);
+ await a.matchStatement(meta.month,rows[0].external_transaction_id,{invoice_id:sale.invoice_id});
+ await a.matchStatement(meta.month,rows[1].external_transaction_id,{intake_id:intake.intake_id});
+ const state=await a.read();assert.equal(state.tables.PaymentAllocations.length,1);assert.equal(state.tables.CashPurchaseIntakeBank.length,1);assert.equal(state.tables.CashVatPurchaseEvents.length,1);
+ assert.equal(state.tables.CashVatEntries.length,0);assert.equal(state.tables.CashVatBankEntries.length,0);assert.equal(state.tables.CashVatPurchaseEntries.length,0);
+ const updated=await a.statementStatus(meta.month);assert.equal(updated.preview.duplicate_count,2);assert.equal(updated.preview.new_count,1);assert.equal(updated.preview.locked,true);
+ await assert.rejects(a.matchStatement(meta.month,rows[1].external_transaction_id,{intake_id:intake.intake_id}),/ei ole valmis/);
+ await assert.rejects(a.saveStatement({...meta,closing_cents:100701},rows),/lukittu/);
+ const reloaded=fixture(map).a;await reloaded.setDate('2027-02-28');assert.equal((await reloaded.statementStatus('2027-02')).previousClosing,100700);
+ const next={month:'2027-02',end:'2027-02-28',opening_cents:100700,closing_cents:100700};
+ const mismatch=await reloaded.previewStatement({...next,opening_cents:100000},[]);assert.equal(mismatch.openingMatches,false);assert.equal(mismatch.reviewReady,false);
+ await assert.rejects(reloaded.saveStatement({...next,opening_cents:100000},[]),/Alkusaldo/);
+ await assert.rejects(reloaded.previewStatement(next,[{...rows[2],booking_date:'2027-02-01',value_date:'2027-02-01'}]),/toisen kuukauden/);
+ await reloaded.saveStatement(next,[]);assert.equal((await reloaded.statementStatus('2027-02')).preview.balance_reconciled,true);
+ await reloaded.reset();assert.equal((await reloaded.read()).practiceStatements.length,0);
+});
+
+test('canonical synthetic CSV preview validates exact format, duplicates, booking dates, balance and does not persist',async()=>{
+ const {a}=fixture();await a.setDate('2027-01-31');
+ const meta={month:'2027-01',end:'2027-01-31',opening_cents:1000,closing_cents:999};
+ const header='external_transaction_id;booking_date;value_date;amount_cents;reference;booking_status;reversal_indicator\n';
+ const row='SYNTHETIC-ONE;2027-01-03;2027-01-03;-1;;BOOK;false';
+ const {rows,preview}=await a.importStatement(meta,header+row,';');
+ assert.equal(rows[0].amount_cents,-1);assert.equal(preview.calculated_closing_cents,999);assert.equal(preview.reviewReady,true);assert.equal((await a.read()).practiceStatements.length,0);
+ await assert.rejects(a.importStatement(meta,header+row+'\n'+row,';'),/kahdesti/);
+ await assert.rejects(a.importStatement(meta,header+row.replace('SYNTHETIC-ONE','REAL-ONE'),';'),/synteettinen/);
+ await assert.rejects(a.importStatement(meta,header+row.replace('-1','-0.01'),';'),/sentti/);
+ await assert.rejects(a.importStatement(meta,header+row.replace('2027-01-03','2027-02-03'),';'),/kauden/);
+ await assert.rejects(a.importStatement(meta,header+row.replace('BOOK','PENDING'),';'),/kauden/);
+ await a.saveStatement(meta,rows);
+ assert.equal((await a.statementStatus(meta.month)).saved.rows[0].external_transaction_id,'SYNTHETIC-ONE');
+});
