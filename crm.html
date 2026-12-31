@@ -1516,7 +1516,7 @@
 // Nostetaan tätä joka kerta kun crm.html muuttuu — helpottaa sen
 // tarkistamista onko selaimessa uusin versio vai vanha välimuistiin
 // jäänyt kopio. Näkyy kirjautumisruudussa ja Asetuksissa.
-const BUILD_ID = '2026-12-31.1';
+const BUILD_ID = '2026-12-31.2';
 applyDashboardThemeAttr();
 document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('.build-marker-text').forEach(el => el.textContent = 'Versio: '+BUILD_ID);
@@ -1664,6 +1664,7 @@ let bulkEmailRules = [];
 let reminderQueue = [];
 let bulkEmailRun = {running:false,cancel:false};
 let bulkExcludedContactIds = new Set();
+let bulkDeadlineState=null, bulkDeadlineLoading=false, bulkDeadlineGeneration=0;
 const BULK_EMAIL_DELAY_MS = 3000;
 let msalInstance = null, microsoftAccount = null, emailDraftContext = null, msalInstanceKey = null;
 let emailAttachments = [];
@@ -2457,6 +2458,7 @@ async function upsertBulkEmailRule(projekti, segmentti, templateId, reminder1Tem
 }
 
 async function saveBulkEmailRule() {
+  if (bulkDeadlineState || document.getElementById('bulk-template')?.value==='TPL-ETJ-FOLLOWUP-20261231-0') return;
   const projekti=document.getElementById('bulk-projekti')?.value||'';
   const templateId=document.getElementById('bulk-template')?.value||'';
   const remindersEnabled=!!document.getElementById('bulk-reminders-enabled')?.checked;
@@ -2495,6 +2497,9 @@ function openBulkEmailModal() {
     document.getElementById('bulk-email-modal').classList.remove('hidden');
     return;
   }
+  bulkDeadlineGeneration++; bulkDeadlineState=null; bulkDeadlineLoading=false;
+  const deadlineBox=document.getElementById('bulk-deadline-mode'); if(deadlineBox){deadlineBox.checked=false; deadlineBox.disabled=!window.SuppiloDeadlineBulk?.liveDay();}
+  for(const id of ['bulk-projekti','bulk-template']) document.getElementById(id).disabled=false;
   bulkExcludedContactIds.clear();
   const projectSel=document.getElementById('bulk-projekti');
   const names=allProjektitNimet();
@@ -2590,7 +2595,7 @@ function renderBulkSegmenttiFilterPanel() {
   const counts=new Map();
   allProspects.forEach(p=>{
     if (p.kampanja!==projekti) return;
-    if (!BULK_ELIGIBLE_STAGES.has(bulkCurrentDealStage(p))) return;
+    if (!bulkEligibleAccount(p)) return;
     const s=(p.segmentti||'').trim(); if (!s) return;
     counts.set(s,(counts.get(s)||0)+1);
   });
@@ -2629,6 +2634,7 @@ function bulkEmailProjectChanged() {
 // "muistettua" mallia näytettäväksi. 0 tai 2+ valittuna lomake jätetään
 // ennalleen (ei arvata eikä tyhjennetä käyttäjän jo tekemää valintaa).
 function bulkEmailSegmentChanged() {
+  if(bulkDeadlineState||bulkDeadlineLoading) { updateBulkEmailPreview(); return; }
   const projekti=document.getElementById('bulk-projekti')?.value||'';
   if (bulkSegmenttiFilter.size===1) {
     const segmentti=[...bulkSegmenttiFilter][0];
@@ -2753,6 +2759,80 @@ function bulkWasAlreadySent(p,c,key) {
 // estää MINKÄ TAHANSA massalähetyksen heti kun tili ei enää ole aivan
 // alkuvaiheessa.
 const BULK_ELIGIBLE_STAGES=new Set(['Tietojenkeruu','Kontaktoi']);
+function bulkEligibleAccount(p){
+  return bulkDeadlineState ? !!window.SuppiloDeadlineBulk?.accountAllowed({...p,vaihe:bulkCurrentDealStage(p)}) && bulkDeadlineState.rows.get(p.spara_id)?.tila==='LUONNOS' : BULK_ELIGIBLE_STAGES.has(bulkCurrentDealStage(p));
+}
+function bulkDeadlineContactAllowed(p,c){
+  const a=window.SuppiloDeadlineBulk, row=bulkDeadlineState?.rows.get(p.spara_id);
+  return !!a?.liveDay()&&a.match(row,{...p,vaihe:bulkCurrentDealStage(p)},c)&&!a.suppressed(parseActs(p))&&!reminderQueue.some(r=>r.tili_id===p.spara_id&&['pending','processing'].includes(r.status));
+}
+async function readBulkDeadline(){
+  const a=window.SuppiloDeadlineBulk, u=window.SuppiloFollowupCampaigns;
+  if(!a?.liveDay()||!currentUserEmail)throw new Error('Kampanja on omistajan käytössä vain 31.12.2026.');
+  const [cr,rr,tr,ar,contacts,verify,crm,queue]=await Promise.all([
+    sheetGet('Kampanjat!A:N'),sheetGet("'Kampanjan vastaanottajat'!A:K"),sheetGet("'Sähköpostimallit'!A:F"),
+    sheetGet('Tilit!A:AB'),sheetGet("'Yhteyshenkilöt'!A:H"),sheetGet("'Yhteyshenkilövarmennus'!A:J"),sheetGet("'CRM-tila'!A:M"),sheetGet('Muistutusjono!A:S')]);
+  const campaign=u.snapshot(cr,rr,tr,currentUserEmail).find(c=>c.id===a.ID&&c.projekti==='ETJ+'&&c.tila==='LUONNOS'&&c.aloitusmalli_id===a.TEMPLATE&&c.voimassa_asti_helsinki===a.DATE);
+  if(!campaign||!campaign.steps[0]?.template||u.hasExpired(campaign))throw new Error('Kampanjaa ei löydy tai se ei ole enää voimassa.');
+  const rawIndex=(list,key)=>new Map(list.slice(1).map((r,i)=>[key(r),{r,row:i+2}]));
+  const raw=rawIndex(rr,r=>r[0]+'|'+r[1]), accounts=rawIndex(ar,r=>r[0]), people=rawIndex(contacts,r=>r[0]), verified=rawIndex(verify,r=>r[0]), states=rawIndex(crm,r=>r[0]);
+  const rows=new Map(campaign.recipients.map(r=>[r.tili_id,{...r,_row:raw.get(a.ID+'|'+r.tili_id)?.row}]));
+  for(const [id,row] of rows){
+    if(row.tila!=='LUONNOS')continue;
+    const p=allProspects.find(p=>p.spara_id===id), c=allContacts.find(c=>c.tili_id===id&&c.id===row.contact_id);
+    const account=accounts.get(id),contact=people.get(row.contact_id),v=verified.get(row.contact_id),state=states.get(id);
+    if(!p||!c||!a.freshMatch(row,account?.r,contact?.r,v?.r,state?.r,p,c,new Date())||queue.some(q=>q[1]===id&&['pending','processing'].includes(q[9]))){row.tila='PIDOSSA';row.syy='Ajantasainen vaihe, osoite, vastaus tai muistutus ei täsmää';}
+  }
+  return {campaign,rows,accounts,people,verified,states};
+}
+async function toggleBulkDeadline(){
+  const box=document.getElementById('bulk-deadline-mode'), run=++bulkDeadlineGeneration;
+  if(!box.checked){bulkDeadlineState=null;bulkDeadlineLoading=false;for(const id of ['bulk-projekti','bulk-template'])document.getElementById(id).disabled=false;document.getElementById('bulk-template').value='';bulkEmailProjectChanged();return;}
+  bulkDeadlineLoading=true;updateBulkEmailPreview();
+  try{
+    const data=await readBulkDeadline();if(run!==bulkDeadlineGeneration||!box.checked)return;
+    bulkDeadlineState=data;const tpl=data.campaign.steps[0].template;
+    const current=emailTemplates.find(t=>t.id===tpl.id);if(!current)throw new Error('Lataa CRM uudelleen, jotta uusin viestipohja näkyy.');
+    Object.assign(current,{nimi:tpl.nimi,aihe:tpl.aihe,sisalto:tpl.sisalto,closesAsLost:false});
+    document.getElementById('bulk-projekti').value='ETJ+';
+    document.getElementById('bulk-template').value=tpl.id;
+    for(const id of ['bulk-projekti','bulk-template'])document.getElementById(id).disabled=true;
+    bulkSegmenttiFilter=new Set(allProspects.filter(p=>p.kampanja==='ETJ+'&&data.rows.get(p.spara_id)?.tila==='LUONNOS').map(p=>(p.segmentti||'').trim()));
+    document.getElementById('bulk-scope').value='all';
+    document.getElementById('bulk-reminders-enabled').checked=false;
+    document.getElementById('bulk-reminder1-template').value=data.campaign.muistutus_3pv_id;
+    document.getElementById('bulk-reminder2-template').value=data.campaign.muistutus_10pv_id;
+    bulkReminderToggleChanged();updateBulkSegmenttiFilterBtn();renderBulkSegmenttiFilterPanel();
+  }catch(e){if(run===bulkDeadlineGeneration){box.checked=false;bulkDeadlineState=null;for(const id of ['bulk-projekti','bulk-template'])document.getElementById(id).disabled=false;showToast(e.message,'error');}}
+  finally{if(run===bulkDeadlineGeneration){bulkDeadlineLoading=false;updateBulkEmailPreview();}}
+}
+// Check the exact rows immediately before sending. A durable per-recipient
+// claim means an uncertain Graph response or interrupted browser will not retry.
+async function claimBulkDeadline(p,c,runId){
+  const a=window.SuppiloDeadlineBulk, d=bulkDeadlineState, r=d.rows.get(p.spara_id);
+  const ri=r?._row, ai=d.accounts.get(p.spara_id)?.row, ci=d.people.get(c.id)?.row, vi=d.verified.get(c.id)?.row, si=d.states.get(p.spara_id)?.row;
+  if(![ri,ai,ci,vi,si].every(Number.isInteger)||!a.liveDay())throw new Error('Kampanjan määräaika tai rivit eivät täsmää.');
+  const ranges=[`'Kampanjan vastaanottajat'!A${ri}:K${ri}`,`Tilit!A${ai}:S${ai}`,`'Yhteyshenkilöt'!A${ci}:F${ci}`,`'Yhteyshenkilövarmennus'!A${vi}:J${vi}`,`'CRM-tila'!A${si}:M${si}`];
+  const query=ranges.map(x=>'ranges='+encodeURIComponent(x)).join('&');
+  const batch=await apiGet('/values:batchGet?'+query);const [row,account,person,verify,crm]=batch.valueRanges.map(x=>x.values?.[0]||[]);
+  if(row[0]!==a.ID||row[1]!==p.spara_id||row[2]!==c.id||row[7]!=='LUONNOS'||a.norm(row[6])!==a.norm(c.sahkoposti)||!a.freshMatch(r,account,person,verify,crm,p,c,new Date()))throw new Error('Kampanjarivi muuttui tai vastaanottajaa ei enää voi kontaktoida.');
+  const claim='LAHETYS_KESKEN '+runId;
+  await sheetPut(`'Kampanjan vastaanottajat'!H${ri}:I${ri}`,[['LAHETYS_KESKEN',claim]]);
+  const check=(await sheetGet(`'Kampanjan vastaanottajat'!A${ri}:I${ri}`))[0];
+  if(check?.[0]!==a.ID||check[1]!==p.spara_id||check[2]!==c.id||check[7]!=='LAHETYS_KESKEN'||check[8]!==claim||!a.liveDay())throw new Error('Lähetysvarausta ei voitu varmistaa.');
+  r.tila='LAHETYS_KESKEN';return {ri,si,claim};
+}
+async function finishBulkDeadline(reservation,p,c,acts,now){
+  const {ri,si,claim}=reservation;
+  const row=(await sheetGet(`'Kampanjan vastaanottajat'!A${ri}:I${ri}`))[0];
+  if(row?.[1]!==p.spara_id||row[2]!==c.id||row[7]!=='LAHETYS_KESKEN'||row[8]!==claim)throw new Error('Lähetysvaraus muuttunut.');
+  await sheetPut(`'Kampanjan vastaanottajat'!H${ri}:I${ri}`,[['LAHETETTY',now]]);
+  const crm=(await sheetGet(`'CRM-tila'!A${si}:H${si}`))[0];if(crm?.[0]!==p.spara_id)throw new Error('CRM-rivi muuttunut.');
+  const current=JSON.parse(crm[6]||'[]'), newest=acts[acts.length-1];
+  if(!current.some(a=>a.id===newest.id))current.push(newest);
+  await sheetPut(`'CRM-tila'!G${si}:H${si}`,[[JSON.stringify(current),now]]);p.aktiviteetit=JSON.stringify(current);
+}
+
 
 // segmentti/key ovat nyt PER TILI (ei enää yksi yhteinen arvo koko
 // joukolle) koska segmenttivalitsin on monivalinta — sama vastaanottaja-
@@ -2767,7 +2847,7 @@ function bulkEmailCandidateSet() {
   const reminder1TemplateId=remindersEnabled?(document.getElementById('bulk-reminder1-template')?.value||''):'';
   const reminder2TemplateId=remindersEnabled?(document.getElementById('bulk-reminder2-template')?.value||''):'';
   const segmentAccounts=allProspects.filter(p=>p.kampanja===projekti && bulkSegmenttiFilter.has((p.segmentti||'').trim()));
-  const accounts=segmentAccounts.filter(p=>BULK_ELIGIBLE_STAGES.has(bulkCurrentDealStage(p)));
+  const accounts=segmentAccounts.filter(p=>bulkEligibleAccount(p));
   const excludedByStage=segmentAccounts.length-accounts.length;
   const eligible=[], rejected=[], seenEmails=new Set();
   let accountsWithoutDirect=0, alreadySent=0, duplicateEmails=0;
@@ -2775,11 +2855,11 @@ function bulkEmailCandidateSet() {
     const segmentti=(p.segmentti||'').trim();
     const key=bulkCampaignKey(projekti,segmentti,templateId);
     const accountContacts=allContacts.filter(c=>c.tili_id===p.spara_id);
-    const contacts=accountContacts.filter(c=>isDirectContactEmail(c));
+    const contacts=accountContacts.filter(c=>isDirectContactEmail(c)&&(!bulkDeadlineState||bulkDeadlineContactAllowed(p,c))); 
     if (!contacts.length) {
       accountsWithoutDirect++;
       if (!accountContacts.length) rejected.push({p,c:null,reason:'yhteyshenkilö puuttuu'});
-      else accountContacts.forEach(c=>rejected.push({p,c,reason:directContactRejectReason(c)||'ei kelvollinen vastaanottaja'}));
+      else accountContacts.forEach(c=>rejected.push({p,c,reason:directContactRejectReason(c)||bulkDeadlineState?.rows.get(p.spara_id)?.syy||'ei kelvollinen vastaanottaja'}));
     }
     contacts.forEach(c=>{
       const email=c.sahkoposti.trim().toLowerCase();
@@ -2800,6 +2880,8 @@ function bulkEmailCandidateSet() {
 
 function updateBulkEmailPreview() {
   const preview=document.getElementById('bulk-preview'); if (!preview) return;
+  const start=document.getElementById('bulk-start-btn'); if(start)start.disabled=bulkDeadlineLoading;
+  if(bulkDeadlineLoading){preview.textContent='Ladataan tarkistettua määräaikakampanjan listaa…';return;}
   const countInput=document.getElementById('bulk-count');
   const allMode=document.getElementById('bulk-scope')?.value==='all';
   if (countInput) countInput.disabled=allMode;
@@ -2820,7 +2902,7 @@ function updateBulkEmailPreview() {
       </span>
     </div>`).join('');
   const rejectedRows=(x.rejected||[]).map(({p,c,reason})=>{
-    const canApprove=!!c && isManuallyVerifiableContact(c);
+    const canApprove=!bulkDeadlineState && !!c && isManuallyVerifiableContact(c);
     return `<div class="bulk-recipient-row bulk-rejected-row">
       <span class="bulk-recipient-main"><strong>${esc(p.yritys_nimi)}</strong>${c?' — '+esc(c.nimi||''):''}</span>
       <span class="bulk-recipient-email">${c?.sahkoposti?esc(c.sahkoposti)+' · ':''}<span class="bulk-rejected-reason">${esc(reason)}</span></span>
@@ -2838,14 +2920,14 @@ function updateBulkEmailPreview() {
   // contact_status=verified+email_status=verified läpäisee tämän jälkeenkin
   // isDirectContactEmail():n, joten massalähetykseen ei silti päädy mitään
   // arvailtua osoitetta.
-  const verifyBtn=x.accountsWithoutDirect
+  const verifyBtn=!bulkDeadlineState && x.accountsWithoutDirect
     ? `<button class="btn btn-ghost btn-sm" id="bulk-verify-btn" style="margin-top:8px" onclick="checkUnverifiedBulkContacts()">🔍 Tarkista ${x.accountsWithoutDirect} vahvistamatonta tiliä</button>`
     : '';
   preview.innerHTML=`
     <div style="background:var(--bg3);border:1px solid var(--border);border-radius:var(--radius);padding:12px">
       <div style="font-size:13px;font-weight:700;margin-bottom:6px">Lähetykseen valittu ${x.selected.length} / ${x.eligible.length} kelvollista vastaanottajaa</div>
       <div style="font-size:11px;color:var(--text2);line-height:1.55">
-        Valituissa segmenteissä ${x.accounts.length} tiliä Tietojenkeruu/Kontaktoi-vaiheessa${x.excludedByStage?' (+'+x.excludedByStage+' tiliä ohitettu, koska kauppa on jo edennyt pidemmälle tai suljettu)':''} · ilman varmennettua henkilökohtaista osoitetta ${x.accountsWithoutDirect} tiliä
+        Valituissa segmenteissä ${x.accounts.length} tiliä ${bulkDeadlineState?'avoimissa vaiheissa (myös aiemmin kontaktoidut)':'Tietojenkeruu/Kontaktoi-vaiheessa'}${x.excludedByStage?' (+'+x.excludedByStage+' tiliä ohitettu vaihe- tai kampanjarajauksen vuoksi)':''} · ilman varmennettua henkilökohtaista osoitetta ${x.accountsWithoutDirect} tiliä
         · sama kampanja jo lähetetty ${x.alreadySent} vastaanottajalle${x.duplicateEmails?' · päällekkäisiä osoitteita ohitettu '+x.duplicateEmails:''}${x.excludedCount?' · käsin poistettu '+x.excludedCount:''}.
       </div>
       ${x.excludedCount?`<button type="button" class="btn btn-ghost btn-sm" style="margin-top:8px" onclick="restoreBulkExcludedRecipients()">↩ Palauta poistetut (${x.excludedCount})</button>`:''}
@@ -3096,6 +3178,14 @@ function cancelBulkEmailSend() {
 
 async function startBulkEmailSend() {
   if (bulkEmailRun.running) return;
+  if(bulkDeadlineLoading)return;
+  const deadline=!!bulkDeadlineState;
+  if(document.getElementById('bulk-template')?.value==='TPL-ETJ-FOLLOWUP-20261231-0'&&!deadline){showToast('Valitse ensin määräaikakampanjan jatkoviestitila.','error');return;}
+  if(deadline){
+    try{bulkDeadlineLoading=true;updateBulkEmailPreview();const fresh=await readBulkDeadline();const t=fresh.campaign.steps[0].template,prev=emailTemplates.find(x=>x.id===t.id);if(!prev||prev.aihe!==t.aihe||prev.sisalto!==t.sisalto)throw new Error('Viestipohja muuttui. Avaa kampanja uudestaan ja tarkista viesti.');bulkDeadlineState=fresh;}
+    catch(e){showToast(e.message,'error');bulkDeadlineState=null;document.getElementById('bulk-deadline-mode').checked=false;for(const id of ['bulk-projekti','bulk-template'])document.getElementById(id).disabled=false;return;}
+    finally{bulkDeadlineLoading=false;updateBulkEmailPreview();}
+  }
   const x=bulkEmailCandidateSet();
   const template=emailTemplates.find(t=>t.id===x.templateId);
   const reminder1Template=emailTemplates.find(t=>t.id===x.reminder1TemplateId);
@@ -3115,9 +3205,9 @@ async function startBulkEmailSend() {
   if (x.remindersEnabled && (!reminder1Template.aihe?.trim()||!reminder1Template.sisalto?.trim()||!reminder2Template.aihe?.trim()||!reminder2Template.sisalto?.trim())) { showToast('Muistutusmallilta puuttuu aihe tai sisältö','error'); return; }
   const reminderConfirm=x.remindersEnabled?`\nMuistutus 1 (+3 pv): ${reminder1Template.nimi}\nMuistutus 2 (+10 pv): ${reminder2Template.nimi}\nMuistutukset perutaan, jos asiakas vastaa tai kaupan vaihe muuttuu.`:'\nMuistutukset: ei käytössä';
   const segmentList=[...x.segments].join(', ');
-  if (!confirm(`Lähetetäänkö ${x.selected.length} henkilökohtaista sähköpostia Outlook-tililtäsi?\n\nProjekti: ${x.projekti}\nSegmentit: ${segmentList}\nMalli: ${template.nimi}${reminderConfirm}\n\nViestit lähetetään yksi kerrallaan noin 3 sekunnin välein.`)) return;
+  if (!confirm(`Lähetetäänkö ${x.selected.length} henkilökohtaista sähköpostia Outlook-tililtäsi?\n\nProjekti: ${x.projekti}\nSegmentit: ${segmentList}\nMalli: ${template.nimi}${reminderConfirm}\n\nViestit lähetetään yksi kerrallaan noin 3 sekunnin välein.${deadline?'\n\nMääräaikakampanja: älä käynnistä samanaikaisesti toisessa selaimessa. Epävarmaa lähetystä ei yritetä uudelleen.':''}`)) return;
 
-  await saveBulkEmailRule();
+  if(!deadline)await saveBulkEmailRule();
   bulkEmailRun={running:true,cancel:false};
   document.getElementById('bulk-email-form').style.display='none';
   document.getElementById('bulk-progress').style.display='';
@@ -3129,6 +3219,7 @@ async function startBulkEmailSend() {
   try {
     token=await microsoftAccessToken();
     updateMicrosoftStatus();
+    if(deadline&&window.SuppiloDeadlineBulk.norm(microsoftAccount?.username)!==window.SuppiloDeadlineBulk.norm(bulkDeadlineState.campaign.lahettaja_email))throw new Error('Kampanjan lähettäjätunnus ei täsmää.');
   } catch(e) {
     bulkEmailRun.running=false;
     renderBulkProgress(0,x.selected.length,x.selected.length,'Outlook-yhteys epäonnistui: '+e.message,true);
@@ -3136,10 +3227,11 @@ async function startBulkEmailSend() {
   }
 
   for (let i=0;i<x.selected.length;i++) {
-    if (bulkEmailRun.cancel) break;
+    if (bulkEmailRun.cancel || (deadline&&!window.SuppiloDeadlineBulk.liveDay())) break;
     const {p,c,segmentti,key}=x.selected[i];
     renderBulkProgress(sent,failed,x.selected.length,`${p.yritys_nimi} — ${c.nimi}`,false);
     try {
+      const reservation=deadline?await claimBulkDeadline(p,c,runId):null;
       const rendered=renderBulkTemplate(template,p,c);
       const ticketCode=newTicketCode();
       const message={
@@ -3155,7 +3247,7 @@ async function startBulkEmailSend() {
       // toisen kierroksen acts on jo edellisen kierroksen päivittämä, joten
       // vaihetta ei yritetä siirtää enää uudelleen (ks. advanceDealToSovi
       // Tapaaminen():n dealIdx<soviIdx-ehto, joka ei enää päde).
-      advanceDealToSoviTapaaminen(p,acts,now,'massalähetys');
+      if(!deadline)advanceDealToSoviTapaaminen(p,acts,now,'massalähetys');
 
       const threadEntry={dir:'out',graphId:created.id,ts:now,subject:rendered.subject,
         preview:truncateEmailBody(htmlToPlainText(rendered.bodyHtml))};
@@ -3175,7 +3267,7 @@ async function startBulkEmailSend() {
       });
       p.aktiviteetit=JSON.stringify(acts);
       try {
-        await saveCrmState(p);
+        if(deadline)await finishBulkDeadline(reservation,p,c,acts,now);else await saveCrmState(p);
         if (x.remindersEnabled) {
           const recipient=(c.sahkoposti||'').trim().toLowerCase();
           await enqueueReminderSeries({p,ticketId,contactId:c.id,senderEmail,recipient,originalIso:now,
@@ -12328,6 +12420,10 @@ async function saveGlobalTask() {
             </div>
           </div>
           <div class="form-group full">
+            <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="bulk-deadline-mode" onchange="toggleBulkDeadline()"> ETJ+ määräaikamuistutus: myös aiemmin kontaktoidut (31.12.2026)</label>
+            <div style="font-size:11px;color:var(--text2)">Käyttää tarkistettua tämän päivän kampanjalistaa. Ei ohita poissulkuja, vastauksia tai lähetettyjä viestejä eikä muuta kauppavaiheita. Muistutukset valitaan erikseen.</div>
+          </div>
+          <div class="form-group full">
             <label>Sähköpostimalli</label>
             <select class="form-control" id="bulk-template" onchange="bulkEmailTemplateChanged()"></select>
             <div style="font-size:10px;color:var(--text2);margin-top:4px">Mallivalinta muistetaan erikseen jokaiselle valitulle projekti + segmentti -yhdistelmälle.</div>
@@ -12920,7 +13016,8 @@ async function saveGlobalTask() {
      toimii normaalisti samassa dokumentissa. -->
 <script src="etj-contract.js?v=2026-10-28.1"></script>
 <script src="media-seuranta.js?v=2026-11-07.1"></script>
-<script src="crm-followup-campaigns.js?v=2026-12-31.1"></script>
+<script src="crm-followup-campaigns.js?v=2026-12-31.2"></script>
+<script src="crm-deadline-bulk.js?v=2026-12-31.2"></script>
 <!-- Laskutus (#205, ks. docs/billing/README.md) — sama lataustapa kuin
      yllä: tavallinen script pääsovelluksen jälkeen, ei iframeä/moduulia.
      billingClient ei oletuksena kytke mockia eikä oikeaa palvelua.

@@ -81,10 +81,10 @@
     const draft=c.recipients.filter(r=>r.tila==='LUONNOS').length,held=c.recipients.filter(r=>r.tila==='PIDOSSA').length;
     const summary=section();summary.append(node('strong',`${c.tila} · ${draft} vastaanottajaa · ${held} pidossa`),node('p',`${c.projekti} · lähettäjä ${c.lahettaja_email} · voimassa ${c.voimassa_asti_helsinki}`),node('p',c.kuvaus));
     if(hasExpired(c))summary.append(node('strong','Määräaika päättynyt – ei lähetettäväksi.'));
-    summary.append(node('p','Tämä on tarkistusnäkymä: ei lähetettyjä tai ajastettuja viestejä. Lähetys edellyttää erillistä hyväksyntää.'));content.append(summary);
+    const sent=c.recipients.filter(r=>r.tila==='LAHETETTY').length, uncertain=c.recipients.filter(r=>r.tila==='LAHETYS_KESKEN').length; if(sent||uncertain)summary.append(node('p',`${sent} lähetetty · ${uncertain} käsittelyssä tai epävarma (ei automaattista uusintaa).`)); summary.append(node('p','Tämä on tarkistusnäkymä. Lähetys edellyttää erillistä vahvistusta massalähetyksessä.'));content.append(summary);
     const stepBar=section();for(const step of c.steps){const label=step.day===0?'Aloitus':`+${step.day} pv`;const btn=button(label,()=>{selectedStep=step.day;drawPreview();});btn.disabled=!step.template;btn.setAttribute('aria-pressed',String(step.day===selectedStep));stepBar.append(btn);}content.append(stepBar);
     const filters=section(),search=node('input',null,'form-control');search.type='search';search.placeholder='Hae yritystä tai yhteyshenkilöä';search.setAttribute('aria-label',search.placeholder);
-    const show=node('select',null,'form-control');for(const [v,t] of [['LUONNOS','Luonnokset'],['PIDOSSA','Pidossa'],['all','Kaikki']]){const opt=node('option',t);opt.value=v;show.append(opt);}filters.append(search,show);content.append(filters);
+    const show=node('select',null,'form-control');for(const [v,t] of [['LUONNOS','Luonnokset'],['PIDOSSA','Pidossa'],['LAHETETTY','Lähetetyt'],['LAHETYS_KESKEN','Käsittelemättä / epävarma'],['all','Kaikki']]){const opt=node('option',t);opt.value=v;show.append(opt);}filters.append(search,show);content.append(filters);
     const list=section();list.classList.add('campaign-review-list');content.append(list);
     const preview=section();preview.setAttribute('data-preview','');content.append(preview);
     function drawPreview(){
