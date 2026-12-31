@@ -61,7 +61,33 @@
     }
     return '<!doctype html><html lang="fi"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; form-action \'none\'; base-uri \'none\'"><meta name="viewport" content="width=device-width, initial-scale=1"></head><body style="margin:14px;font:15px/1.5 Arial,sans-serif;color:#20382c;background:white;overflow-wrap:anywhere">'+d.body.innerHTML+'</body></html>';
   }
-  const api={snapshot,renderTemplate,hasExpired,previewDocument,campaignHeaders,recipientHeaders,templateHeaders};
+
+  // Incident reconciliation is read-only. No delivery result can release a
+  // hold, write to CRM or authorize another send.
+  const incidentId='ETJ-FOLLOWUP-20261231', initialId='TPL-ETJ-FOLLOWUP-20261231-0';
+  const noticeSubject=s=>val(s).replace(/^ei voitu toimittaa:\s*/i,'').replace(/^undeliverable:\s*/i,'').trim();
+  function ndrRecipient(s){return email(val(s).match(/Delivery has failed to these recipients or groups:\s*(?:<[^>]+>\s*)*([^\s<>()]+@[^\s<>()]+)/i)?.[1]?.replace(/[.,;:]$/,''));}
+  function reconcile(c,crm,queue,notices,systemRestriction){
+    if(c?.id!==incidentId||c.aloitusmalli_id!==initialId)throw Error('Kampanja ei täsmää.');
+    const states=crm.slice(1), sent=c.recipients.filter(r=>r.tila==='LAHETETTY');
+    const addressCounts=new Map();for(const r of sent)addressCounts.set(email(r.sahkoposti),(addressCounts.get(email(r.sahkoposti))||0)+1);
+    const rows=sent.map(r=>{
+      const records=states.filter(x=>x[0]===r.tili_id);
+      let acts=[];try{if(records.length===1)acts=JSON.parse(records[0][6]||'[]');}catch{}
+      const candidates=Array.isArray(acts)?acts.filter(a=>a.tyyppi==='sahkoposti'&&a.bulkTemplateId===initialId&&a.contactId===r.contact_id&&email(a.bulkRecipientEmail)===email(r.sahkoposti)&&a.id&&Date.parse(a.created_at)>=Date.parse('2026-12-30T22:00:00Z')&&Date.parse(a.created_at)<Date.parse('2026-12-31T22:00:00Z')):[];
+      const a=candidates.length===1&&addressCounts.get(email(r.sahkoposti))===1?candidates[0]:null;
+      const linked=a?queue.slice(1).filter(q=>q[2]===a.id):[];
+      const q=linked.filter(q=>q[1]===r.tili_id&&q[3]===r.contact_id&&email(q[4])===email(c.lahettaja_email)&&email(q[5])===email(r.sahkoposti)&&q[8]===('TPL-ETJ-FOLLOWUP-20261231-'+(q[7]==='1'?'3':q[7]==='2'?'10':'invalid')));
+      const validQueue=q.length===2&&linked.length===2&&new Set(q.map(x=>x[7])).size===2&&new Set(q.map(x=>x[0])).size===2;
+      const matched=a?notices.filter(m=>systemRestriction(m)&&noticeSubject(m.subject)===a.aihe&&ndrRecipient(m.bodyPreview)===email(r.sahkoposti)&&Date.parse(m.receivedDateTime)>=Date.parse(a.created_at)&&Date.parse(m.receivedDateTime)<=Date.parse(a.created_at)+86400000):[];
+      const unique=new Set(matched.map(m=>m.id).filter(Boolean));
+      const status=!a?'TÄSMÄYTYS PUUTTUU':unique.size===1&&matched.length===1?'NDR VAHVISTETTU':unique.size===0?'EI TOIMITUSVAHVISTUSTA':'RISTIRIITAINEN NDR';
+      return {company:r.yritys,recipient:r.sahkoposti,ticket:a?.id||'',status,queueCount:q.length,queueValid:validQueue,reminders:q.map(x=>({id:x[0],due:x[6],state:x[9]}))};
+    });
+    return {rows,failed:rows.filter(r=>r.status==='NDR VAHVISTETTU').length,unknown:rows.filter(r=>r.status==='EI TOIMITUSVAHVISTUSTA').length,blocked:rows.filter(r=>!['NDR VAHVISTETTU','EI TOIMITUSVAHVISTUSTA'].includes(r.status)).length,validSeries:rows.filter(r=>r.queueValid).length};
+  }
+
+  const api={snapshot,renderTemplate,hasExpired,previewDocument,campaignHeaders,recipientHeaders,templateHeaders,reconcile,ndrRecipient};
   if(typeof module!=='undefined'&&module.exports){module.exports=api;return;}
   root.SuppiloFollowupCampaigns=api;
   if(typeof document==='undefined')return;
@@ -82,6 +108,43 @@
     const summary=section();summary.append(node('strong',`${c.tila} · ${draft} vastaanottajaa · ${held} pidossa`),node('p',`${c.projekti} · lähettäjä ${c.lahettaja_email} · voimassa ${c.voimassa_asti_helsinki}`),node('p',c.kuvaus));
     if(hasExpired(c))summary.append(node('strong','Määräaika päättynyt – ei lähetettäväksi.'));
     const sent=c.recipients.filter(r=>r.tila==='LAHETETTY').length, uncertain=c.recipients.filter(r=>r.tila==='LAHETYS_KESKEN').length; if(sent||uncertain)summary.append(node('p',`${sent} lähetyspyyntö kirjattu (toimitus vahvistamatta) · ${uncertain} käsittelyssä tai epävarma (ei automaattista uusintaa).`)); summary.append(node('p','Tämä on tarkistusnäkymä. Lähetys edellyttää erillistä vahvistusta massalähetyksessä.'));content.append(summary);
+    if(c.id===incidentId){
+      const recovery=section(),action=button('Toimitusten täsmäytys (vain luku)',async()=>{
+        action.disabled=true;const details=node('p','Tarkistetaan…');recovery.append(details);
+        try{
+          const safety=root.SuppiloMailSafety;
+          const auth=await microsoftAccessTokenSilentOnly();
+          if(!safety||!auth?.token||email(auth.sender)!==email(c.lahettaja_email))throw Error('Yhdistä kampanjan oma Outlook-tunnus Asetuksissa.');
+          const [cr,rr,tr,crm,queue]=await Promise.all([sheetGet('Kampanjat!A:N'),sheetGet("'Kampanjan vastaanottajat'!A:K"),sheetGet("'Sähköpostimallit'!A:F"),sheetGet("'CRM-tila'!A:M"),sheetGet('Muistutusjono!A:S')]);
+          const fresh=snapshot(cr,rr,tr,currentUserEmail).find(x=>x.id===incidentId);
+          if(!fresh||email(fresh.lahettaja_email)!==email(auth.sender))throw Error('Ajantasainen kampanja ei täsmää.');
+          const filter='receivedDateTime ge 2026-12-31T00:00:00Z and receivedDateTime lt 2027-01-02T00:00:00Z';
+          const projection='id,subject,bodyPreview,receivedDateTime,from,sender';
+          let next='https://graph.microsoft.com/v1.0/me/messages?$filter='+encodeURIComponent(filter)+'&$select='+projection+'&$top=100',notices=[],seen=new Set(),detailsCount=0;
+          const subjects=new Set([fresh.aihe,...crm.slice(1).flatMap(row=>{try{return JSON.parse(row[6]||'[]').filter(a=>a.bulkTemplateId===initialId).map(a=>a.aihe)}catch{return []}})]);
+          for(let page=0;next&&page<30;page++){
+            const u=new URL(next);if(u.origin!=='https://graph.microsoft.com'||u.pathname!=='/v1.0/me/messages'||(u.searchParams.get('$select')||'').split(',').sort().join(',')!==projection.split(',').sort().join(','))throw Error('Outlook-tarkistus jäi epävarmaksi.');
+            const res=await fetch(next,{headers:{Authorization:'Bearer '+auth.token}});if(!res.ok)throw Error('Outlook-tarkistus epäonnistui.');
+            const data=await res.json();if(!Array.isArray(data.value)||email(microsoftAccount?.username)!==email(auth.sender))throw Error('Outlook-tunnus tai tulos muuttui.');
+            for(const m of data.value){if(!m.id||seen.has(m.id))continue;seen.add(m.id);if(!safety.isSystemDeliveryNotice(m)||!subjects.has(noticeSubject(m.subject)))continue;
+              let report=m;
+              if(!safety.isSystemSenderRestriction(m)||!ndrRecipient(m.bodyPreview)){
+                if(++detailsCount>350)throw Error('Toimitusvirheiden tarkistus jäi kesken.');
+                const d=await fetch('https://graph.microsoft.com/v1.0/me/messages/'+encodeURIComponent(m.id)+'?$select=id,subject,body,receivedDateTime,from,sender',{headers:{Authorization:'Bearer '+auth.token}});if(!d.ok)throw Error('Toimitusvirheraportin tarkistus epäonnistui.');
+                report=await d.json();if(report?.id!==m.id||!safety.isSystemDeliveryNotice(report)||typeof report.body?.content!=='string')throw Error('Toimitusvirheraportin täsmäytys epäonnistui.');
+                report={...report,bodyPreview:ndrRecipient(m.bodyPreview)?m.bodyPreview:htmlToPlainText(report.body.content)};
+              }
+              if(safety.isSystemSenderRestriction(report))notices.push(report);
+            }next=data['@odata.nextLink']||null;
+          }
+          if(next||email(microsoftAccount?.username)!==email(auth.sender))throw Error('Tarkistus ei valmistunut.');
+          const result=reconcile(fresh,crm,queue,notices,safety.isSystemSenderRestriction);
+          details.textContent=`${result.rows.length} kirjattua lähetystä · ${result.failed} täsmäävää toimitusvirhettä · ${result.unknown} ilman toimitusvahvistusta · ${result.blocked} täsmäytettävää · ${result.validSeries} ehjää kahden muistutuksen sarjaa.`;
+          recovery.append(node('p','Ei lähetys- tai tietomuokkaustoimintoa. Ennen mitään myöhempää muutosta tarvitaan riippumaton Exchange Message Trace ja erikseen tarkistettu korvaava viesti. Alkuperäiset tikettilinkit ja ajastukset säilyvät.'));
+          const table=node('div',null,'campaign-review-list');for(const r of result.rows){const line=node('div',null,'campaign-review-row');line.append(node('div',r.company+' · '+r.recipient),node('div',r.status+' · '+(r.ticket||'tiketistä ei varmuutta')+' · '+r.queueCount+'/2 muistutusta'+(r.queueValid?'':' (tarkista)')),node('div',r.reminders.map(q=>q.id+' / '+q.due+' / '+q.state).join(' · ')));table.append(line);}recovery.append(table);
+        }catch(e){details.textContent=e.message;}finally{action.disabled=false;}
+      });recovery.append(action);content.append(recovery);
+    }
     const stepBar=section();for(const step of c.steps){const label=step.day===0?'Aloitus':`+${step.day} pv`;const btn=button(label,()=>{selectedStep=step.day;drawPreview();});btn.disabled=!step.template;btn.setAttribute('aria-pressed',String(step.day===selectedStep));stepBar.append(btn);}content.append(stepBar);
     const filters=section(),search=node('input',null,'form-control');search.type='search';search.placeholder='Hae yritystä tai yhteyshenkilöä';search.setAttribute('aria-label',search.placeholder);
     const show=node('select',null,'form-control');for(const [v,t] of [['LUONNOS','Luonnokset'],['PIDOSSA','Pidossa'],['LAHETETTY','Lähetyspyynnöt kirjattu'],['LAHETYS_KESKEN','Käsittelemättä / epävarma'],['all','Kaikki']]){const opt=node('option',t);opt.value=v;show.append(opt);}filters.append(search,show);content.append(filters);
