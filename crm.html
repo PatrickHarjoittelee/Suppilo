@@ -1537,7 +1537,7 @@
 // Nostetaan tätä joka kerta kun crm.html muuttuu — helpottaa sen
 // tarkistamista onko selaimessa uusin versio vai vanha välimuistiin
 // jäänyt kopio. Näkyy kirjautumisruudussa ja Asetuksissa.
-const BUILD_ID = '2026-12-31.9';
+const BUILD_ID = '2027-01-01.1';
 applyDashboardThemeAttr();
 document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('.build-marker-text').forEach(el => el.textContent = 'Versio: '+BUILD_ID);
@@ -8513,102 +8513,21 @@ async function sendReskontraReminderSimulated(invoiceId) {
   showToast('Muistutuksen kelpoisuus tarkistettu — vain simulaatio, ei lähetetty','success');
 }
 
-// ── Ostoreskontra (#267): saapuneiden ostokuittien täsmäytys ("leimaus")
-// pankkitapahtumiin. Mock-vain purchaseLedger.*-metodit (ei osa billing v1
-// -sopimusta). Ei vielä oikeaa Gmail/Drive-ajuria — omistajalla ei ole
-// Google-tiliä käytössä tätä varten vielä, joten vain täsmäytysosa ja
-// tietomalli ovat valmiina. Ks. issue #267.
-async function renderOstoreskontra() {
+// These legacy top-level tabs used mock-only billingClient methods. The
+// genuine company has no verified compatible production transport. Do not
+// fetch mock data, invent zero balances, or present a setup state as an error.
+// Give the user a direct route to the independent, local-only practice company.
+function renderOstoreskontra() {
   const el=document.getElementById('ostoreskontra-body'); if (!el) return;
-  if (typeof billingClient==='undefined') {
-    el.innerHTML='<div class="empty" style="padding:16px;color:var(--red)">Laskutusmoduuli ei latautunut (billingClient puuttuu).</div>';
-    return;
-  }
-  el.innerHTML='<div class="empty" style="padding:16px">Ladataan ostoreskontraa…</div>';
-  const [rRes,tRes]=await Promise.all([
-    billingClient.call('purchaseLedger.listReceipts',{status:'UNMATCHED'}),
-    billingClient.call('purchaseLedger.listTransactions',{status:'UNMATCHED'})
-  ]);
-  if (!rRes.ok) { el.innerHTML=`<div class="empty" style="padding:16px;color:var(--red)">Kuittien haku epäonnistui (${esc(rRes.error.code)}): ${esc(rRes.error.message||'')}</div>`; return; }
-  if (!tRes.ok) { el.innerHTML=`<div class="empty" style="padding:16px;color:var(--red)">Pankkitapahtumien haku epäonnistui (${esc(tRes.error.code)}): ${esc(tRes.error.message||'')}</div>`; return; }
-  const receipts=rRes.data.items, txs=tRes.data.items;
-  const note='<div style="font-size:11px;color:var(--text2);margin-bottom:10px">Ei vielä oikeaa sähköpostin/Driven vastaanottoa (#267) — kuitit syötetään toistaiseksi synteettisesti testiä varten.</div>';
-  if (!receipts.length && !txs.length) {
-    el.innerHTML=`<div class="cs-title">Ostoreskontra</div>${note}<div class="empty" style="padding:16px">Ei kohdistamattomia ostokuitteja tai pankkitapahtumia.</div>`;
-    return;
-  }
-  const txOptions=txs.map(t=>`<option value="${esc(t.transaction_id)}" data-version="${t.version}">${fmtDateShort(t.booking_date)} · ${esc(t.counterparty||'–')} · ${fmtEur(t.amount_cents/100)}</option>`).join('');
-  const rows=receipts.map(r=>`<div class="dash-item">
-      <div class="dash-item-date">${r.received_at?fmtDateShort(r.received_at):'–'}</div>
-      <div style="flex:1">
-        <div class="dash-item-name">${esc(r.supplier_name||r.receipt_id)}</div>
-        <div class="dash-item-task">${r.amount_cents!=null?fmtEur(r.amount_cents/100):'Summa ei tiedossa'} · ${esc(r.source_channel||'')}${r.notes?' · '+esc(r.notes):''}</div>
-      </div>
-      <select class="form-control" id="ok-tx-${esc(r.receipt_id)}" style="max-width:260px">
-        <option value="">Valitse pankkitapahtuma…</option>
-        ${txOptions}
-      </select>
-      <button class="btn btn-primary btn-sm" onclick="matchOstoreskontraReceipt('${esc(r.receipt_id)}',${r.version})">Leimaa pariksi</button>
-    </div>`).join('');
-  el.innerHTML=`<div class="cs-title">Ostoreskontra</div>${note}
-    <div class="info-grid">
-      <div class="info-block"><div class="info-label">Kohdistamattomia ostokuitteja</div><div class="info-value">${receipts.length}</div></div>
-      <div class="info-block"><div class="info-label">Kohdistamattomia pankkitapahtumia</div><div class="info-value">${txs.length}</div></div>
-    </div>
-    <div class="section-divider"></div>
-    ${rows||'<div class="empty" style="padding:16px">Ei kohdistamattomia ostokuitteja.</div>'}`;
+  el.innerHTML=`<div class="cs-title">Kuittien kohdistus</div>
+    <div class="finance-settings-note" role="status"><b>Tuotantoyhteys odottaa käyttöönottoa.</b><br>Oikeiden kuittien ja pankkitapahtumien haku ei ole vielä käytössä. Tässä ei näytetä testitietoja eikä oleteta, että tositteita ei ole.</div>
+    <div class="info-block"><div class="info-label">Spara TEST Oy · kuvitteelliset tapahtumat</div><div style="padding:8px 0">Harjoittele kuittien vastaanottoa, tiliöintiä ja maksun kohdistamista pankkitapahtumaan.</div><a class="btn btn-primary btn-sm" href="billing/practice/index.html?v=20270101.1#buy">Avaa TEST-kuittien kohdistus</a> <a class="btn btn-ghost btn-sm" href="billing/practice/index.html?v=20270101.1#bank">Avaa TEST-tiliotteet</a></div>`;
 }
-async function matchOstoreskontraReceipt(receiptId, expectedReceiptVersion) {
-  const select=document.getElementById('ok-tx-'+receiptId);
-  const txId=select?.value;
-  if (!txId) { showToast('Valitse ensin pankkitapahtuma','error'); return; }
-  const opt=select.selectedOptions[0];
-  const expectedTxVersion=Number(opt?.dataset.version);
-  const res=await billingClient.call('purchaseLedger.match',{receipt_id:receiptId,transaction_id:txId,expected_receipt_version:expectedReceiptVersion,expected_transaction_version:expectedTxVersion});
-  if (!res.ok) { showToast('Täsmäytys epäonnistui: '+(res.error.message||res.error.code),'error'); return; }
-  showToast('Ostokuitti leimattu pankkitapahtuman pariksi ✓','success');
-  renderOstoreskontra();
-}
-
-// ── Kirjanpito: kuukausittaiset kuvaajat myynnistä, kuluista ja ALV-
-// saldosta. reports.financialMonthly on mock-vain-metodi (ei osa billing
-// v1 -sopimusta) — ALV-saldo on YKSINKERTAISTETTU ARVIO (myyntilaskujen
-// ALV miinus ostokuittien ALV), EI oikean kassaperusteisen ALV-moottorin
-// laskelma, koska se ei ole CRM:n mock-rajapinnan ulottuvilla (elää
-// yksityisessä omistajan Apps Script -ketjussa, #232). Siksi tämä on
-// nimenomaisesti merkitty UI:ssa arvioksi.
-function kirjanpitoBarRow(label, cents, maxAbsCents, color) {
-  const pct = maxAbsCents > 0 ? Math.min(100, Math.abs(cents) / maxAbsCents * 100) : 0;
-  return `<div class="kp-bar-row">
-    <div class="kp-bar-label">${esc(label)}</div>
-    <div class="kp-bar-track"><div class="kp-bar" style="width:${pct}%;background:${color}"></div></div>
-    <div class="kp-bar-value" style="color:${cents<0?'var(--red)':'inherit'}">${fmtEur(cents/100)}</div>
-  </div>`;
-}
-async function renderKirjanpito() {
+function renderKirjanpito() {
   const el=document.getElementById('kirjanpito-body'); if (!el) return;
-  if (typeof billingClient==='undefined') {
-    el.innerHTML='<div class="empty" style="padding:16px;color:var(--red)">Laskutusmoduuli ei latautunut (billingClient puuttuu).</div>';
-    return;
-  }
-  el.innerHTML='<div class="empty" style="padding:16px">Ladataan kirjanpidon kuvaajia…</div>';
-  const res=await billingClient.call('reports.financialMonthly',{});
-  if (!res.ok) { el.innerHTML=`<div class="empty" style="padding:16px;color:var(--red)">Yhteenvedon haku epäonnistui (${esc(res.error.code)}): ${esc(res.error.message||'')}</div>`; return; }
-  const items=res.data.items;
-  const note=`<div style="font-size:11px;color:var(--text2);margin-bottom:12px">Myynti ja kulut perustuvat laskutettuihin laskuihin ja saapuneisiin ostokuitteihin. ALV-saldo on <b>yksinkertaistettu arvio</b> (myyntilaskujen ALV miinus ostokuittien ALV) — ei virallinen ALV-ilmoitus eikä korvaa kirjanpidon ALV-laskentaa.</div>`;
-  if (!items.length) {
-    el.innerHTML=`<div class="cs-title">Kirjanpito</div>${note}<div class="empty" style="padding:16px">Ei vielä laskuja tai ostokuitteja, joista laskea kuukausittaisia summia.</div>`;
-    return;
-  }
-  const maxAbs=Math.max(1, ...items.flatMap(m=>[Math.abs(m.sales_net_cents), Math.abs(m.expenses_cents), Math.abs(m.vat_balance_cents)]));
-  const monthLabel=m=>new Date(m+'-01T12:00:00Z').toLocaleDateString('fi-FI',{month:'long',year:'numeric'});
-  const months=items.slice().reverse().map(m=>`<div class="kp-month">
-      <div class="kp-month-label">${esc(monthLabel(m.month))}</div>
-      ${kirjanpitoBarRow('Myynti (netto)', m.sales_net_cents, maxAbs, 'var(--green)')}
-      ${kirjanpitoBarRow('Kulut', m.expenses_cents, maxAbs, 'var(--orange)')}
-      ${kirjanpitoBarRow('ALV-saldo (arvio)', m.vat_balance_cents, maxAbs, 'var(--blue)')}
-    </div>`).join('');
-  el.innerHTML=`<div class="cs-title">Kirjanpito</div>${note}${months}`;
+  el.innerHTML=`<div class="cs-title">Kuukausiyhteenveto</div>
+    <div class="finance-settings-note" role="status"><b>Tuotantoyhteys odottaa käyttöönottoa.</b><br>Oikeaa kirjanpidon yhteenvetoa ei vielä voida hakea. Kuukausisummat edellyttävät vahvistettuja tositteita ja täsmäytettyjä kirjauksia.</div>
+    <div class="info-block"><div class="info-label">Spara TEST Oy · kuvitteellinen kirjanpito</div><div style="padding:8px 0">Tarkastele harjoituskuukauden hyväksyttyjä myynti- ja kulukirjauksia, ALV-laskelmaa, päiväkirjaa ja pääkirjaa.</div><a class="btn btn-primary btn-sm" href="billing/practice/index.html?v=20270101.1#journal">Avaa TEST-kuukausiyhteenveto</a></div>`;
 }
 
 // ── Laskutus: tuoterekisteri/hinnasto (#205 osa 2) ──────────────────────────
@@ -12670,7 +12589,7 @@ async function saveGlobalTask() {
         <p style="font-size:12px;color:var(--text2);line-height:1.55">Valitse ostolaskuille ja kuiteille omat varmennetut sähköpostilaatikot. Erillinen arkistokansio säilyttää alkuperäiset tositteet; Exchange ei ole tositearkisto.</p>
         <div id="finance-resource-picker"><p class="finance-settings-note">Ei varmennettua palveluyhteyttä. Vastaanotto ei ole käytössä.</p></div>
         <div class="cs-title">Tilikartta ja laskutuksen asetukset</div>
-        <div class="finance-settings-note"><b>TEST-yritys</b><br>Harjoitteluyrityksen omia ostotilejä ja laskutusta voi muokata erillisessä TEST-näkymässä. Tuotantotilikartan, ALV-asetusten, laskunumerosarjan ja pankkiyhteyksien muutokset edellyttävät vahvistettua tuotantokäyttöönottoa. Aiemmin kirjattuja tositteita ei muuteta tässä näkymässä.<br><br><a class="btn btn-ghost btn-sm" href="billing/practice/index.html?v=20261229.6">Avaa Spara TEST Oy</a></div>
+        <div class="finance-settings-note"><b>TEST-yritys</b><br>Harjoitteluyrityksen omia ostotilejä ja laskutusta voi muokata erillisessä TEST-näkymässä. Tuotantotilikartan, ALV-asetusten, laskunumerosarjan ja pankkiyhteyksien muutokset edellyttävät vahvistettua tuotantokäyttöönottoa. Aiemmin kirjattuja tositteita ei muuteta tässä näkymässä.<br><br><a class="btn btn-ghost btn-sm" href="billing/practice/index.html?v=20270101.1">Avaa Spara TEST Oy</a></div>
       <div class="section-divider"></div>
       <div class="cs-title">Tuotantolaskutus</div>
       <div style="font-size:11px;color:var(--text2);line-height:1.5;margin-bottom:8px">
@@ -13326,7 +13245,7 @@ async function saveGlobalTask() {
 <script src="billing/client/billingGatewayConfig.js?v=2026-12-29.1"></script>
 <script src="billing/client/billingGatewayTransport.js?v=2026-12-29.1"></script>
 <script src="billing/client/nativeFinanceConsole.generated.js?v=2026-12-29.1"></script>
-<script src="billing/client/nativeFinance.js?v=2026-12-29.6"></script>
+<script src="billing/client/nativeFinance.js?v=2027-01-01.1"></script>
 <script src="billing/client/financeResources.js?v=2026-12-31.9"></script>
 
 </body>
