@@ -82,12 +82,21 @@
       const matched=a?notices.filter(m=>systemRestriction(m)&&noticeSubject(m.subject)===a.aihe&&ndrRecipient(m.bodyPreview)===email(r.sahkoposti)&&Date.parse(m.receivedDateTime)>=Date.parse(a.created_at)&&Date.parse(m.receivedDateTime)<=Date.parse(a.created_at)+86400000):[];
       const unique=new Set(matched.map(m=>m.id).filter(Boolean));
       const status=!a?'TÄSMÄYTYS PUUTTUU':unique.size===1&&matched.length===1?'NDR VAHVISTETTU':unique.size===0?'EI TOIMITUSVAHVISTUSTA':'RISTIRIITAINEN NDR';
-      return {company:r.yritys,recipient:r.sahkoposti,ticket:a?.id||'',status,queueCount:q.length,queueValid:validQueue,reminders:q.map(x=>({id:x[0],due:x[6],state:x[9]}))};
+      return {company:r.yritys,recipient:r.sahkoposti,accountId:r.tili_id,contactId:r.contact_id,ticket:a?.id||'',originalSubject:a?.aihe||'',status,queueCount:q.length,queueValid:validQueue,reminders:q.map(x=>({id:x[0],due:x[6],state:x[9]}))};
     });
     return {rows,failed:rows.filter(r=>r.status==='NDR VAHVISTETTU').length,unknown:rows.filter(r=>r.status==='EI TOIMITUSVAHVISTUSTA').length,blocked:rows.filter(r=>!['NDR VAHVISTETTU','EI TOIMITUSVAHVISTUSTA'].includes(r.status)).length,validSeries:rows.filter(r=>r.queueValid).length};
   }
 
-  const api={snapshot,renderTemplate,hasExpired,previewDocument,campaignHeaders,recipientHeaders,templateHeaders,reconcile,ndrRecipient};
+  function matchedDraft(c,r,now=new Date()){
+    if(c?.id!==incidentId||c.aloitusmalli_id!==initialId||r?.status!=='NDR VAHVISTETTU'||!r.ticket||!r.queueValid)throw Error('Luonnosta ei voi esikatsella: täsmäytys tai muistutussarja puuttuu.');
+    const rows=c.recipients.filter(x=>x.tila==='LAHETETTY'&&x.tili_id===r.accountId&&x.contact_id===r.contactId&&email(x.sahkoposti)===email(r.recipient));
+    if(rows.length!==1)throw Error('Vastaanottaja ei täsmää.');
+    const rendered=renderTemplate(c,0,rows[0]);
+    if(rendered.subject!==r.originalSubject)throw Error('Viestipohjan aihe on muuttunut; tarkista erikseen.');
+    const expired=hasExpired(c,now);
+    return {subject:rendered.subject,body:rendered.body,recipient:rows[0].sahkoposti,company:rows[0].yritys,name:rows[0].nimi,ticket:r.ticket,expired,label:expired?'VANHENTUNUT POHJA – vain historiallinen esikatselu':'TARKISTAMATON LUONNOS – vain esikatselu',deadline:c.voimassa_asti_helsinki};
+  }
+  const api={snapshot,renderTemplate,hasExpired,previewDocument,campaignHeaders,recipientHeaders,templateHeaders,reconcile,ndrRecipient,matchedDraft};
   if(typeof module!=='undefined'&&module.exports){module.exports=api;return;}
   root.SuppiloFollowupCampaigns=api;
   if(typeof document==='undefined')return;
@@ -141,7 +150,33 @@
           const result=reconcile(fresh,crm,queue,notices,safety.isSystemSenderRestriction);
           details.textContent=`${result.rows.length} kirjattua lähetystä · ${result.failed} täsmäävää toimitusvirhettä · ${result.unknown} ilman toimitusvahvistusta · ${result.blocked} täsmäytettävää · ${result.validSeries} ehjää kahden muistutuksen sarjaa.`;
           recovery.append(node('p','Ei lähetys- tai tietomuokkaustoimintoa. Ennen mitään myöhempää muutosta tarvitaan riippumaton Exchange Message Trace ja erikseen tarkistettu korvaava viesti. Alkuperäiset tikettilinkit ja ajastukset säilyvät.'));
-          const table=node('div',null,'campaign-review-list');for(const r of result.rows){const line=node('div',null,'campaign-review-row');line.append(node('div',r.company+' · '+r.recipient),node('div',r.status+' · '+(r.ticket||'tiketistä ei varmuutta')+' · '+r.queueCount+'/2 muistutusta'+(r.queueValid?'':' (tarkista)')),node('div',r.reminders.map(q=>q.id+' / '+q.due+' / '+q.state).join(' · ')));table.append(line);}recovery.append(table);
+          const table=node('div',null,'campaign-review-list'),draftPanel=section();draftPanel.setAttribute('data-matched-draft','');
+          const draftRows=new Set(result.rows.filter(r=>{try{matchedDraft(fresh,r);return true;}catch{return false;}}));
+          const readyCount=draftRows.size;
+          let onlyDrafts=false;
+          const draftFilter=button('Palautuneet luonnokset ('+readyCount+')',()=>{onlyDrafts=!onlyDrafts;draftFilter.setAttribute('aria-pressed',String(onlyDrafts));draftPanel.replaceChildren();drawRecoveryRows();});
+          draftFilter.setAttribute('aria-pressed','false');recovery.append(draftFilter);
+          recovery.append(node('p',readyCount+' täsmäävää toimitusvirhettä ja ehjää muistutussarjaa: yksittäisen luonnoksen esikatselu. Voimassaolo päättyy '+fresh.voimassa_asti_helsinki+' (Helsinki). Ei lähetysvalmiita luonnoksia.'));
+          function drawRecoveryRows(){
+          table.replaceChildren();
+          for(const r of result.rows){
+            if(onlyDrafts&&!draftRows.has(r))continue;
+            const line=node('div',null,'campaign-review-row');
+            line.append(node('div',r.company+' · '+r.recipient),node('div',r.status+' · '+(r.ticket||'tiketistä ei varmuutta')+' · '+r.queueCount+'/2 muistutusta'+(r.queueValid?'':' (tarkista)')),node('div',r.reminders.map(q=>q.id+' / '+q.due+' / '+q.state).join(' · ')));
+            if(draftRows.has(r))line.append(button('Esikatsele luonnos',()=>{
+              draftPanel.replaceChildren();
+              try{
+                const d=matchedDraft(fresh,r);
+                draftPanel.append(node('strong',d.label),node('p','Määräaika '+d.deadline+' (Helsinki). Ei lähetettäväksi. Riippumaton toimitusvarmistus ja erillinen hyväksyntä tarvitaan.'),node('p','Vastaanottaja: '+d.name+' · '+d.company+' · '+d.recipient),node('p','Alkuperäinen tiketti: '+d.ticket),node('p','Aihe: '+d.subject));
+                const frame=node('iframe');frame.title='Täsmäytetyn viestin luonnoksen esikatselu';frame.setAttribute('sandbox','');frame.srcdoc=previewDocument(d.body);draftPanel.append(frame);
+              }catch(e){draftPanel.append(node('p',e.message));}
+              draftPanel.scrollIntoView({block:'nearest'});
+            }));
+            table.append(line);
+          }
+          if(!table.children.length)table.append(node('p','Ei täsmäytettyjä luonnosesikatseluja.'));
+          }
+          drawRecoveryRows();recovery.append(table,draftPanel);
         }catch(e){details.textContent=e.message;}finally{action.disabled=false;}
       });recovery.append(action);content.append(recovery);
     }
