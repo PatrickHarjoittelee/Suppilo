@@ -1,0 +1,25 @@
+name: CRM follow-up campaign review
+on:
+  push:
+    paths: ['crm.html', 'crm-followup-campaigns.js', 'tests/crm-followup-campaigns.test.cjs', 'tools/test-crm-followup-campaigns-browser.cjs', '.github/workflows/crm-followup-campaigns.yml']
+  pull_request:
+    paths: ['crm.html', 'crm-followup-campaigns.js', 'tests/crm-followup-campaigns.test.cjs', 'tools/test-crm-followup-campaigns-browser.cjs', '.github/workflows/crm-followup-campaigns.yml']
+permissions:
+  contents: read
+jobs:
+  campaign-review:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test tests/crm-followup-campaigns.test.cjs tests/account-ids.test.cjs tests/account-loading.test.cjs tests/crm-append.test.cjs
+      - name: Browser preview with synthetic data only
+        run: |
+          npm install --prefix "$RUNNER_TEMP/campaign-playwright" --no-save --no-audit playwright@1.58.2
+          export NODE_PATH="$RUNNER_TEMP/campaign-playwright/node_modules"
+          export CHROMIUM="$(command -v google-chrome || node -p "require('playwright').chromium.executablePath()")"
+          node tools/test-crm-followup-campaigns-browser.cjs
