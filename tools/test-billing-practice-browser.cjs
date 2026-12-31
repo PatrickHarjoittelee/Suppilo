@@ -33,6 +33,34 @@ const root=path.join(__dirname,'../billing/practice');
  await page.getByRole('button',{name:'Kirjanpito',exact:true}).click();await page.locator('#daybook table').waitFor();await page.locator('#ledger').getByText('Vakuutuskulut · TEST-KULU-OMA-001',{exact:true}).waitFor();
  await page.reload();await page.getByText('Harjoitusjakso valmis.',{exact:false}).waitFor();await page.getByRole('button',{name:'Ostolaskut',exact:true}).click();await page.locator('#purchaseList button').first().waitFor();assert.equal(await page.locator('#purchaseList button').count(),2);assert.equal(await page.locator('#incomingList .box').count(),3);
  await page.locator('#reset').click();await page.getByText('Harjoitusjakso nollattu.',{exact:true}).waitFor();assert.equal(await page.locator('#purchaseList button').count(),0);assert.equal(await page.locator('#incomingList .box').count(),0);
+ // Manual statement with deliberate mismatch, explicit save, receipt link
+ // and persisted month-to-month balances. All inputs are invented locally.
+ await page.locator('#purchaseSupplier').selectOption({label:'TEST Tekniikka Oy'});await page.locator('#purchaseKind').selectOption('RECEIPT');await page.locator('#purchaseVat').selectOption('1350');await page.locator('#purchase').click();await page.getByText('TEST-ostotosite saapui vastaanottoon.',{exact:false}).waitFor();await page.getByRole('button',{name:'Hyväksy saapunut TEST-tosite'}).click();await page.getByText('TEST-ostotosite tallennettu.',{exact:false}).waitFor();
+ await page.locator('#date').fill('2027-01-31');await page.locator('#advance').click();await page.getByText('Harjoituspäivä päivitetty.',{exact:true}).waitFor();
+ await page.getByRole('button',{name:'Tiliotteet',exact:true}).click();
+ await page.locator('#bankOpening').fill('1000,00');await page.locator('#bankClosing').fill('1007,01');await page.locator('#statementExample').click();
+ assert.equal(await page.locator('#statementRows tr').count(),3);
+ assert.match(await page.locator('#statementRows tr').last().locator('td').nth(5).innerText(),/1.?007,00/);
+ await page.locator('#statementPreview').click();await page.locator('#statementStatus').filter({hasText:'Saldo ei täsmää:'}).waitFor();assert.equal(await page.getByRole('button',{name:'Kohdista TEST-tapahtuma'}).count(),0);
+ await page.locator('#bankClosing').fill('1007,00');await page.locator('#statementSave').click();await page.getByText('TEST-tiliote tallennettu. Ei kirjanpitokirjausta.',{exact:true}).waitFor();
+ await page.locator('#statementStatus').filter({hasText:'Saldo täsmää.'}).waitFor();
+ const match=page.locator('#statementReview .box').filter({hasText:'TEST-palveluosto'});
+ await match.getByRole('combobox').selectOption({index:1});await match.getByRole('button',{name:'Kohdista TEST-tapahtuma'}).click();await page.getByText('TEST-tapahtuma kohdistettu.',{exact:false}).waitFor();
+ await page.locator('#statementReview').getByText('Jo tunnistettu TEST-lähde',{exact:false}).waitFor();
+ assert.equal(await page.locator('#bankOpening').isDisabled(),true);
+ assert.equal(await page.locator('#statementAdd').isVisible(),false);
+ const journalCounts=await page.evaluate(()=>{const x=JSON.parse(localStorage.getItem('suppilo.finance.practice.v1'));return [x.tables.CashVatPurchaseEntries.length,x.tables.CashVatPurchaseEvents.length,x.practiceStatements.length];});
+ assert.deepEqual(journalCounts,[0,1,1]);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
+ await page.locator('#date').fill('2027-02-28');await page.locator('#advance').click();await page.getByText('Harjoituspäivä päivitetty.',{exact:true}).waitFor();
+ await page.locator('#bankMonth').fill('2027-02');await page.locator('#bankContinuity').filter({hasText:'Edellisen kuukauden TEST-loppusaldo:'}).waitFor();
+ assert.equal(await page.locator('#bankOpening').inputValue(),'1007,00');
+ await page.locator('#bankClosing').fill('1006,99');await page.locator('#statementCsv summary').click();await page.locator('#statementText').fill('external_transaction_id;booking_date;value_date;amount_cents;reference;booking_status;reversal_indicator\nSYNTHETIC-FEB-1;2027-02-01;2027-02-01;-1;;BOOK;false');
+ await page.locator('#statementImport').click();await page.locator('#statementStatus').filter({hasText:'Vain esikatselu.'}).waitFor();assert.equal(await page.locator('#statementRows tr').count(),1);
+ await page.locator('#statementSave').click();await page.getByText('TEST-tiliote tallennettu. Ei kirjanpitokirjausta.',{exact:true}).waitFor();
+ await page.goto(origin+'/index.html#bank');await page.reload();await page.getByText('Harjoitusjakso valmis.',{exact:false}).waitFor();
+ await page.locator('#bank').waitFor();assert.equal(await page.locator('#bankOpening').inputValue(),'1007,00');assert.equal(await page.locator('#bankClosing').inputValue(),'1006,99');
+ await page.locator('#reset').click();await page.getByText('Harjoitusjakso nollattu.',{exact:true}).waitFor();assert.equal(await page.locator('#statementRows tr').count(),0);
  assert.ok(requests.every(u=>u.startsWith(origin+'/')),requests.join('\n'));assert.deepEqual(errors,[]);await page.close();
  }
  }finally{await browser.close();await new Promise(r=>server.close(r));}
