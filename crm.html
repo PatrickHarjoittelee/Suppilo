@@ -928,6 +928,10 @@
     [data-dash-theme="spara"] #hero-modal .modal-title{font-family:'Fjalla One',sans-serif;font-weight:400;text-transform:uppercase;letter-spacing:.04em;color:var(--spara-navy);}
     [data-dash-theme="spara"] #hero-modal .modal-close{color:var(--spara-ink-faint);}
   </style>
+<style>
+.campaign-review-overlay{z-index:1100}.campaign-review-card{max-width:760px;width:calc(100% - 24px);max-height:92vh;overflow:auto;background:var(--bg2);color:var(--text);border:1px solid var(--border)}.campaign-review-content{padding:14px;display:grid;gap:12px}.campaign-review-section{border:1px solid var(--border);border-radius:8px;padding:12px;min-width:0;overflow-wrap:anywhere}.campaign-review-section p{margin:8px 0}.campaign-review-section .btn[aria-pressed="true"]{font-weight:bold;outline:2px solid currentColor}.campaign-review-section .form-control{margin:4px 0}.campaign-review-list{max-height:260px;overflow:auto}.campaign-review-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 0;border-top:1px solid var(--border);font-size:13px}.campaign-review-row>div{min-width:0}.campaign-review-section iframe{width:100%;height:440px;background:white;border:1px solid var(--border);border-radius:8px}.campaign-review-row .btn{flex:none}
+@media(max-width:600px){.campaign-review-card{max-height:94vh;width:100%;border-radius:12px 12px 0 0}.campaign-review-row{align-items:flex-start}.campaign-review-section iframe{height:380px}}
+</style>
 </head>
 <body>
 
@@ -961,6 +965,7 @@
         <button class="qa-item" onclick="openChatGptImportModal();closeQuickAdd()">🤖 Tuo ChatGPT:stä</button>
         <button class="qa-item" onclick="openSignalMonitoringModal();closeQuickAdd()">📡 Signaaliseuranta</button>
         <button class="qa-item" onclick="openBulkEmailModal();closeQuickAdd()">✉️ Massalähetys</button>
+        <button class="qa-item" onclick="openFollowupCampaigns();closeQuickAdd()">📨 Jatkoviestikampanjat</button>
         <button class="qa-item" onclick="openAddTili();closeQuickAdd()">🏢 Uusi tili</button>
         <button class="qa-item" onclick="openGlobalContact();closeQuickAdd()">👤 Uusi yhteystieto</button>
         <button class="qa-item" onclick="openGlobalTask();closeQuickAdd()">📋 Uusi tehtävä</button>
@@ -1511,7 +1516,7 @@
 // Nostetaan tätä joka kerta kun crm.html muuttuu — helpottaa sen
 // tarkistamista onko selaimessa uusin versio vai vanha välimuistiin
 // jäänyt kopio. Näkyy kirjautumisruudussa ja Asetuksissa.
-const BUILD_ID = '2026-12-30.2';
+const BUILD_ID = '2026-12-31.1';
 applyDashboardThemeAttr();
 document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('.build-marker-text').forEach(el => el.textContent = 'Versio: '+BUILD_ID);
@@ -12915,6 +12920,7 @@ async function saveGlobalTask() {
      toimii normaalisti samassa dokumentissa. -->
 <script src="etj-contract.js?v=2026-10-28.1"></script>
 <script src="media-seuranta.js?v=2026-11-07.1"></script>
+<script src="crm-followup-campaigns.js?v=2026-12-31.1"></script>
 <!-- Laskutus (#205, ks. docs/billing/README.md) — sama lataustapa kuin
      yllä: tavallinen script pääsovelluksen jälkeen, ei iframeä/moduulia.
      billingClient ei oletuksena kytke mockia eikä oikeaa palvelua.
