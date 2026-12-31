@@ -1516,7 +1516,7 @@
 // Nostetaan tätä joka kerta kun crm.html muuttuu — helpottaa sen
 // tarkistamista onko selaimessa uusin versio vai vanha välimuistiin
 // jäänyt kopio. Näkyy kirjautumisruudussa ja Asetuksissa.
-const BUILD_ID = '2026-12-31.2';
+const BUILD_ID = '2026-12-31.3';
 applyDashboardThemeAttr();
 document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('.build-marker-text').forEach(el => el.textContent = 'Versio: '+BUILD_ID);
@@ -2501,6 +2501,7 @@ function openBulkEmailModal() {
   const deadlineBox=document.getElementById('bulk-deadline-mode'); if(deadlineBox){deadlineBox.checked=false; deadlineBox.disabled=!window.SuppiloDeadlineBulk?.liveDay();}
   for(const id of ['bulk-projekti','bulk-template']) document.getElementById(id).disabled=false;
   bulkExcludedContactIds.clear();
+  bulkSelectedStages=new Set(BULK_ELIGIBLE_STAGES);renderBulkStageOptions();
   const projectSel=document.getElementById('bulk-projekti');
   const names=allProjektitNimet();
   projectSel.innerHTML=names.map(n=>`<option value="${esc(n)}">${esc(n)}</option>`).join('');
@@ -2556,6 +2557,26 @@ function openBulkEmailAccount(sid) {
 // segmentti kerralla samaan lähetykseen, sama Set-pohjainen kaava kuin
 // Kanbanin kb-sf-*-suodattimella.
 let bulkSegmenttiFilter = new Set();
+let bulkSelectedStages = new Set();
+function renderBulkStageOptions(){
+  const panel=document.getElementById('bulk-stage-options');if(!panel)return;
+  panel.innerHTML=VAIHE_AVOIN.map(stage=>`<label class="bulk-sf-item" style="padding:5px 8px;white-space:normal"><input type="checkbox" ${bulkSelectedStages.has(stage)?'checked':''} onchange="toggleBulkStageOption(${esc(JSON.stringify(stage))})">${esc(stage)}</label>`).join('');
+}
+function toggleBulkStageOption(stage){
+  if(!VAIHE_AVOIN.includes(stage))return;
+  if(bulkSelectedStages.has(stage))bulkSelectedStages.delete(stage);else bulkSelectedStages.add(stage);
+  renderBulkStageOptions();renderBulkSegmenttiFilterPanel();updateBulkEmailPreview();
+}
+function bulkProjectSegments(){
+  const projekti=document.getElementById('bulk-projekti')?.value||'';
+  return [...new Set(allProspects.filter(p=>p.kampanja===projekti).map(p=>(p.segmentti||'').trim()))].sort((a,b)=>a.localeCompare(b,'fi'));
+}
+function toggleAllBulkSegments(){
+  const segs=bulkProjectSegments();
+  if(segs.length&&segs.every(s=>bulkSegmenttiFilter.has(s)))bulkSegmenttiFilter.clear();
+  else bulkSegmenttiFilter=new Set(segs);
+  updateBulkSegmenttiFilterBtn();renderBulkSegmenttiFilterPanel();bulkEmailSegmentChanged();
+}
 
 function toggleBulkSegmenttiFilter(e) {
   e.stopPropagation();
@@ -2586,38 +2607,37 @@ function renderBulkSegmenttiFilterPanel() {
   // järjestys, sama kuin Kanban/Tilit) — ei uudelleenjärjestystä osuma-
   // määrän mukaan, koska se hajottaisi toisiaan muistuttavat segmenttinimet
   // (esim. "Teollisuus"/"Teollisuuskiinteistöt") kauas toisistaan.
-  // Luku on rajattu BULK_ELIGIBLE_STAGES:iin (Tietojenkeruu/Kontaktoi) samaa
-  // syytä varten kuin itse rajaus bulkEmailCandidateSet():ssa — muuten tämä
-  // "kuinka moni tässä projektissa" -luku lupaisi enemmän kuin valinta
-  // lopulta antaisi, sama hämmennys joka tässä paneelissa jo kerran
-  // korjattiin (ks. yllä).
+  // Luku näyttää nykyisen projektin ja valittujen kauppavaiheiden tilit.
+  // Kampanja- ja vastaanottajakohtaiset estot eritellään esikatselussa.
   const projekti=document.getElementById('bulk-projekti')?.value||'';
   const counts=new Map();
   allProspects.forEach(p=>{
     if (p.kampanja!==projekti) return;
-    if (!bulkEligibleAccount(p)) return;
-    const s=(p.segmentti||'').trim(); if (!s) return;
+    if (!bulkStageSelected(p)) return;
+    const s=(p.segmentti||'').trim();
     counts.set(s,(counts.get(s)||0)+1);
   });
-  const segs=distinctSegments();
-  panel.innerHTML = segs.length ? segs.map(s=>{
+  const projectSegs=bulkProjectSegments();
+  const segs=distinctSegments();if(projectSegs.includes(''))segs.unshift('');
+  const allSelected=projectSegs.length>0&&projectSegs.every(s=>bulkSegmenttiFilter.has(s));
+  panel.innerHTML = segs.length ? `<label class="bulk-sf-item" style="font-weight:700;border-bottom:1px solid var(--border)"><input type="checkbox" ${allSelected?'checked':''} ${projectSegs.length?'':'disabled'} onchange="toggleAllBulkSegments()">Valitse kaikki <span style="margin-left:auto;font-size:10px;opacity:.75">${projectSegs.length} tässä projektissa</span></label>`+segs.map(s=>{
     const n=counts.get(s)||0;
     return `<label class="bulk-sf-item"${n?'':' style="color:var(--text2)"'}>
       <input type="checkbox" ${bulkSegmenttiFilter.has(s)?'checked':''} onchange="toggleBulkSegmenttiOption(${esc(JSON.stringify(s))})">
-      ${esc(s)}<span style="margin-left:auto;font-size:10px;opacity:.75">${n} tässä projektissa</span>
+      ${esc(s||'Ei segmenttiä')}<span style="margin-left:auto;font-size:10px;opacity:.75">${n} tässä projektissa</span>
     </label>`;
   }).join('') : '<div style="padding:10px 14px;font-size:12px;color:var(--text2)">Ei segmenttejä</div>';
 }
 function toggleBulkSegmenttiOption(seg) {
   if (bulkSegmenttiFilter.has(seg)) bulkSegmenttiFilter.delete(seg);
   else bulkSegmenttiFilter.add(seg);
-  updateBulkSegmenttiFilterBtn();
+  updateBulkSegmenttiFilterBtn();renderBulkSegmenttiFilterPanel();
   bulkEmailSegmentChanged();
 }
 function updateBulkSegmenttiFilterBtn() {
   const btn=document.getElementById('bulk-sf-btn'); if (!btn) return;
   const n=bulkSegmenttiFilter.size;
-  const label = n===0 ? 'Valitse segmentit' : n===1 ? [...bulkSegmenttiFilter][0] : n+' valittu';
+  const label = n===0 ? 'Valitse segmentit' : n===1 ? ([...bulkSegmenttiFilter][0]||'Ei segmenttiä') : n+' valittu';
   btn.textContent = label+' ▾';
 }
 
@@ -2749,18 +2769,14 @@ function bulkWasAlreadySent(p,c,key) {
     (a.contactId===c.id || (a.bulkRecipientEmail||'').trim().toLowerCase()===email));
 }
 
-// Massalähetys on tarkoitettu ENSIKONTAKTIIN — vain nämä kaksi alkupään
-// vaihetta kelpaavat. Heti kun kauppa etenee (esim. tämän saman
-// massalähetyksen ansiosta — ks. startBulkEmailSend():in "Sovi tapaaminen"
-// -siirto) tai se suljetaan (Sopimus syntynyt/Ei juuri nyt), tili ei enää
-// päädy MIHINKÄÄN uuteen massalähetykseen, vaikka joku myöhempi kampanja/
-// segmentti muuten täsmäisi. Tämä on eri, VAHVEMPI suoja kuin
-// bulkWasAlreadySent (joka estää vain SAMAN kampanjan toiston) — tämä
-// estää MINKÄ TAHANSA massalähetyksen heti kun tili ei enää ole aivan
-// alkuvaiheessa.
+// Oletus on ensikontakti. Käyttäjä voi erikseen valita muut avoimet
+// Kanban-vaiheet; suljettuja kauppoja ei avata massalähetyksellä.
 const BULK_ELIGIBLE_STAGES=new Set(['Tietojenkeruu','Kontaktoi']);
+function bulkStageSelected(p){const stage=bulkCurrentDealStage(p);return VAIHE_AVOIN.includes(stage)&&bulkSelectedStages.has(stage);}
 function bulkEligibleAccount(p){
-  return bulkDeadlineState ? !!window.SuppiloDeadlineBulk?.accountAllowed({...p,vaihe:bulkCurrentDealStage(p)}) && bulkDeadlineState.rows.get(p.spara_id)?.tila==='LUONNOS' : BULK_ELIGIBLE_STAGES.has(bulkCurrentDealStage(p));
+  const stage=bulkCurrentDealStage(p);
+  if(!bulkStageSelected(p))return false;
+  return !bulkDeadlineState||!!window.SuppiloDeadlineBulk?.accountAllowed({...p,vaihe:stage})&&bulkDeadlineState.rows.get(p.spara_id)?.tila==='LUONNOS';
 }
 function bulkDeadlineContactAllowed(p,c){
   const a=window.SuppiloDeadlineBulk, row=bulkDeadlineState?.rows.get(p.spara_id);
@@ -2787,7 +2803,7 @@ async function readBulkDeadline(){
 }
 async function toggleBulkDeadline(){
   const box=document.getElementById('bulk-deadline-mode'), run=++bulkDeadlineGeneration;
-  if(!box.checked){bulkDeadlineState=null;bulkDeadlineLoading=false;for(const id of ['bulk-projekti','bulk-template'])document.getElementById(id).disabled=false;document.getElementById('bulk-template').value='';bulkEmailProjectChanged();return;}
+  if(!box.checked){bulkDeadlineState=null;bulkDeadlineLoading=false;bulkSelectedStages=new Set(BULK_ELIGIBLE_STAGES);renderBulkStageOptions();for(const id of ['bulk-projekti','bulk-template'])document.getElementById(id).disabled=false;document.getElementById('bulk-template').value='';bulkEmailProjectChanged();return;}
   bulkDeadlineLoading=true;updateBulkEmailPreview();
   try{
     const data=await readBulkDeadline();if(run!==bulkDeadlineGeneration||!box.checked)return;
@@ -2797,7 +2813,8 @@ async function toggleBulkDeadline(){
     document.getElementById('bulk-projekti').value='ETJ+';
     document.getElementById('bulk-template').value=tpl.id;
     for(const id of ['bulk-projekti','bulk-template'])document.getElementById(id).disabled=true;
-    bulkSegmenttiFilter=new Set(allProspects.filter(p=>p.kampanja==='ETJ+'&&data.rows.get(p.spara_id)?.tila==='LUONNOS').map(p=>(p.segmentti||'').trim()));
+    bulkSelectedStages=new Set(VAIHE_AVOIN);renderBulkStageOptions();
+    bulkSegmenttiFilter=new Set(bulkProjectSegments());
     document.getElementById('bulk-scope').value='all';
     document.getElementById('bulk-reminders-enabled').checked=false;
     document.getElementById('bulk-reminder1-template').value=data.campaign.muistutus_3pv_id;
@@ -2847,9 +2864,16 @@ function bulkEmailCandidateSet() {
   const reminder1TemplateId=remindersEnabled?(document.getElementById('bulk-reminder1-template')?.value||''):'';
   const reminder2TemplateId=remindersEnabled?(document.getElementById('bulk-reminder2-template')?.value||''):'';
   const segmentAccounts=allProspects.filter(p=>p.kampanja===projekti && bulkSegmenttiFilter.has((p.segmentti||'').trim()));
-  const accounts=segmentAccounts.filter(p=>bulkEligibleAccount(p));
-  const excludedByStage=segmentAccounts.length-accounts.length;
+  const stageAccounts=segmentAccounts.filter(bulkStageSelected);
+  const accounts=stageAccounts.filter(bulkEligibleAccount);
+  const excludedByStage=segmentAccounts.length-stageAccounts.length;
+  const excludedByCampaign=stageAccounts.length-accounts.length;
   const eligible=[], rejected=[], seenEmails=new Set();
+  if(bulkDeadlineState) stageAccounts.filter(p=>!bulkEligibleAccount(p)).forEach(p=>{
+    const row=bulkDeadlineState.rows.get(p.spara_id);
+    const c=allContacts.find(c=>c.tili_id===p.spara_id&&c.id===row?.contact_id)||null;
+    rejected.push({p,c,reason:row?.syy||'Ei mukana tarkistetulla kampanjalistalla'});
+  });
   let accountsWithoutDirect=0, alreadySent=0, duplicateEmails=0;
   accounts.forEach(p=>{
     const segmentti=(p.segmentti||'').trim();
@@ -2874,8 +2898,8 @@ function bulkEmailCandidateSet() {
   const selectedBeforeExclusions=scope==='all'?eligible:eligible.slice(0,requested);
   const selected=selectedBeforeExclusions.filter(({c})=>!bulkExcludedContactIds.has(c.id));
   const excludedCount=selectedBeforeExclusions.length-selected.length;
-  return {projekti,segments:new Set(bulkSegmenttiFilter),templateId,remindersEnabled,reminder1TemplateId,reminder2TemplateId,
-    accounts,eligible,selected,rejected,accountsWithoutDirect,alreadySent,duplicateEmails,excludedCount,excludedByStage};
+  return {projekti,segments:new Set(bulkSegmenttiFilter),stages:new Set(bulkSelectedStages),templateId,remindersEnabled,reminder1TemplateId,reminder2TemplateId,
+    accounts,stageAccountCount:stageAccounts.length,eligible,selected,rejected,accountsWithoutDirect,alreadySent,duplicateEmails,excludedCount,excludedByStage,excludedByCampaign};
 }
 
 function updateBulkEmailPreview() {
@@ -2889,8 +2913,8 @@ function updateBulkEmailPreview() {
   const template=emailTemplates.find(t=>t.id===x.templateId);
   const reminder1=emailTemplates.find(t=>t.id===x.reminder1TemplateId);
   const reminder2=emailTemplates.find(t=>t.id===x.reminder2TemplateId);
-  if (!x.projekti||!x.segments.size) {
-    preview.innerHTML='<div class="empty" style="padding:16px">Valitse projekti ja vähintään yksi segmentti.</div>'; return;
+  if (!x.projekti||!x.segments.size||!x.stages.size) {
+    preview.innerHTML='<div class="empty" style="padding:16px">Valitse projekti, vähintään yksi segmentti ja kaupan tila.</div>'; return;
   }
   const rows=x.selected.map(({p,c})=>`
     <div class="bulk-recipient-row">
@@ -2927,7 +2951,7 @@ function updateBulkEmailPreview() {
     <div style="background:var(--bg3);border:1px solid var(--border);border-radius:var(--radius);padding:12px">
       <div style="font-size:13px;font-weight:700;margin-bottom:6px">Lähetykseen valittu ${x.selected.length} / ${x.eligible.length} kelvollista vastaanottajaa</div>
       <div style="font-size:11px;color:var(--text2);line-height:1.55">
-        Valituissa segmenteissä ${x.accounts.length} tiliä ${bulkDeadlineState?'avoimissa vaiheissa (myös aiemmin kontaktoidut)':'Tietojenkeruu/Kontaktoi-vaiheessa'}${x.excludedByStage?' (+'+x.excludedByStage+' tiliä ohitettu vaihe- tai kampanjarajauksen vuoksi)':''} · ilman varmennettua henkilökohtaista osoitetta ${x.accountsWithoutDirect} tiliä
+        Valituissa segmenteissä ${x.stageAccountCount} tiliä kaupan tiloissa: ${esc([...x.stages].join(', '))}${x.excludedByStage?' (+'+x.excludedByStage+' muussa vaiheessa)':''}${x.excludedByCampaign?' · kampanjasta rajattu '+x.excludedByCampaign+' tiliä':''} · ilman varmennettua henkilökohtaista osoitetta ${x.accountsWithoutDirect} tiliä
         · sama kampanja jo lähetetty ${x.alreadySent} vastaanottajalle${x.duplicateEmails?' · päällekkäisiä osoitteita ohitettu '+x.duplicateEmails:''}${x.excludedCount?' · käsin poistettu '+x.excludedCount:''}.
       </div>
       ${x.excludedCount?`<button type="button" class="btn btn-ghost btn-sm" style="margin-top:8px" onclick="restoreBulkExcludedRecipients()">↩ Palauta poistetut (${x.excludedCount})</button>`:''}
@@ -3190,7 +3214,7 @@ async function startBulkEmailSend() {
   const template=emailTemplates.find(t=>t.id===x.templateId);
   const reminder1Template=emailTemplates.find(t=>t.id===x.reminder1TemplateId);
   const reminder2Template=emailTemplates.find(t=>t.id===x.reminder2TemplateId);
-  if (!x.projekti||!x.segments.size) { showToast('Valitse projekti ja vähintään yksi segmentti','error'); return; }
+  if (!x.projekti||!x.segments.size||!x.stages.size) { showToast('Valitse projekti, vähintään yksi segmentti ja kaupan tila','error'); return; }
   if (!template) { showToast('Valitse sähköpostimalli','error'); return; }
   if (x.remindersEnabled && (!reminder1Template||!reminder2Template)) { showToast('Valitse molemmat muistutusviestipohjat tai poista muistutukset käytöstä','error'); return; }
   if (!x.selected.length) { showToast('Lähetettäviä vastaanottajia ei löytynyt','error'); return; }
@@ -3205,7 +3229,7 @@ async function startBulkEmailSend() {
   if (x.remindersEnabled && (!reminder1Template.aihe?.trim()||!reminder1Template.sisalto?.trim()||!reminder2Template.aihe?.trim()||!reminder2Template.sisalto?.trim())) { showToast('Muistutusmallilta puuttuu aihe tai sisältö','error'); return; }
   const reminderConfirm=x.remindersEnabled?`\nMuistutus 1 (+3 pv): ${reminder1Template.nimi}\nMuistutus 2 (+10 pv): ${reminder2Template.nimi}\nMuistutukset perutaan, jos asiakas vastaa tai kaupan vaihe muuttuu.`:'\nMuistutukset: ei käytössä';
   const segmentList=[...x.segments].join(', ');
-  if (!confirm(`Lähetetäänkö ${x.selected.length} henkilökohtaista sähköpostia Outlook-tililtäsi?\n\nProjekti: ${x.projekti}\nSegmentit: ${segmentList}\nMalli: ${template.nimi}${reminderConfirm}\n\nViestit lähetetään yksi kerrallaan noin 3 sekunnin välein.${deadline?'\n\nMääräaikakampanja: älä käynnistä samanaikaisesti toisessa selaimessa. Epävarmaa lähetystä ei yritetä uudelleen.':''}`)) return;
+  if (!confirm(`Lähetetäänkö ${x.selected.length} henkilökohtaista sähköpostia Outlook-tililtäsi?\n\nProjekti: ${x.projekti}\nSegmentit: ${segmentList}\nKaupan tilat: ${[...x.stages].join(', ')}\nMalli: ${template.nimi}${reminderConfirm}\n\nViestit lähetetään yksi kerrallaan noin 3 sekunnin välein.${deadline?'\n\nMääräaikakampanja: älä käynnistä samanaikaisesti toisessa selaimessa. Epävarmaa lähetystä ei yritetä uudelleen.':''}`)) return;
 
   if(!deadline)await saveBulkEmailRule();
   bulkEmailRun={running:true,cancel:false};
@@ -9755,11 +9779,11 @@ async function checkUnverifiedBulkContacts() {
   if (bulkContactCheckRunning) return;
   const projekti=document.getElementById('bulk-projekti')?.value||'';
   if (!projekti||!bulkSegmenttiFilter.size) { showToast('Valitse projekti ja vähintään yksi segmentti','error'); return; }
-  // Sama Tietojenkeruu/Kontaktoi-rajaus kuin bulkEmailCandidateSet():ssa —
+  // Sama valittujen kauppavaiheiden rajaus kuin bulkEmailCandidateSet():ssa —
   // ei ole järkeä kuluttaa AI-tarkistusta tileille jotka eivät silti
   // kelpaisi massalähetykseen kaupan vaiheen takia.
   const accounts=allProspects.filter(p=>p.kampanja===projekti && bulkSegmenttiFilter.has((p.segmentti||'').trim())
-    && BULK_ELIGIBLE_STAGES.has(bulkCurrentDealStage(p)));
+    && bulkEligibleAccount(p));
   const targets=accounts.filter(p=>!allContacts.some(c=>c.tili_id===p.spara_id && isDirectContactEmail(c)));
   if (!targets.length) { showToast('Kaikilla valittujen segmenttien tileillä on jo varmennettu vastaanottaja','success'); return; }
   const batch=targets.slice(0,CONTACT_VERIFY_MAX_PER_RUN);
@@ -12407,7 +12431,7 @@ async function saveGlobalTask() {
     <div class="modal-body">
       <div id="bulk-email-form">
         <div style="font-size:12px;color:var(--text2);margin-bottom:14px;line-height:1.55">
-          Valitse projekti, segmentti ja valmis sähköpostimalli. Suppilo lähettää yhden henkilökohtaisen viestin kerrallaan
+          Valitse projekti, segmentit, kaupan tilat ja valmis sähköpostimalli. Suppilo lähettää yhden henkilökohtaisen viestin kerrallaan
           omasta yhdistetystä Outlook-postilaatikostasi. Vain nimettyjen yhteyshenkilöiden suorat sähköpostiosoitteet otetaan mukaan.
         </div>
         <div class="form-grid">
@@ -12418,6 +12442,11 @@ async function saveGlobalTask() {
               <button type="button" class="btn btn-ghost btn-sm" id="bulk-sf-btn" style="width:100%;justify-content:space-between" onclick="toggleBulkSegmenttiFilter(event)">Valitse segmentit ▾</button>
               <div class="bulk-sf-panel hidden" id="bulk-sf-panel" onclick="event.stopPropagation()"></div>
             </div>
+          </div>
+          <div class="form-group full">
+            <label>Kaupan tila</label>
+            <div id="bulk-stage-options" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:4px;border:1px solid var(--border);border-radius:8px;padding:4px"></div>
+            <div style="font-size:10px;color:var(--text2);margin-top:4px">Valitse yksi tai useampi avoin vaihe. Sopimus syntynyt ja Ei juuri nyt eivät kuulu massalähetyksiin.</div>
           </div>
           <div class="form-group full">
             <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="bulk-deadline-mode" onchange="toggleBulkDeadline()"> ETJ+ määräaikamuistutus: myös aiemmin kontaktoidut (31.12.2026)</label>
