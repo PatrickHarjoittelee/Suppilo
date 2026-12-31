@@ -17,6 +17,7 @@ await page.getByRole('button',{name:'Lisää',exact:true}).click();await page.ge
 await page.locator('#bulk-sf-btn').click();await page.locator('#bulk-sf-panel').getByText('Valitse kaikki').click();
 assert.deepEqual(await page.evaluate(()=>[...bulkSegmenttiFilter].sort()),['Palvelut','Teollisuus']);
 assert.equal(await page.evaluate(()=>bulkEmailCandidateSet().eligible.length),1);
+await page.locator('#bulk-sf-btn').click();
 await page.locator('#bulk-stage-options').getByText('Sovi tapaaminen').click();
 assert.equal(await page.evaluate(()=>bulkEmailCandidateSet().eligible.length),3);assert.equal(await page.evaluate(()=>bulkEmailCandidateSet().stageAccountCount),3);
 await page.locator('#bulk-stage-options').getByText('Kontaktoi').click();
@@ -25,6 +26,7 @@ assert.equal(await page.evaluate(()=>bulkEmailCandidateSet().eligible.length),2)
 assert.equal(await page.locator('#bulk-stage-options').getByText('Sopimus syntynyt').count(),0);
 await page.locator('#bulk-sf-btn').click();await page.locator('#bulk-sf-panel').getByText('Valitse kaikki').click();
 assert.equal(await page.evaluate(()=>bulkEmailCandidateSet().eligible.length),0);
+await page.locator('#bulk-sf-btn').click();
 await page.locator('#bulk-deadline-mode').check();await page.locator('#bulk-preview').getByText('Lähetykseen valittu 1 / 1 kelvollista vastaanottajaa').waitFor();assert.equal(await page.locator('#bulk-reminders-enabled').isChecked(),false);
 await page.locator('#bulk-stage-options').getByText('Sovi tapaaminen').click();
 await page.locator('#bulk-preview').getByText('Lähetykseen valittu 0 / 0 kelvollista vastaanottajaa').waitFor();
