@@ -199,8 +199,9 @@ async function bankReview(saved){
  }
 }
 async function loadBank(month){
- const day=await date();if(!month||month>day.slice(0,7))throw Error('Valitse jo alkanut harjoituskuukausi.');
- bankState=await app.statementStatus(month);const old=bankState.saved;bankSavedMonth=month;bankDirty=false;bankVerified=bankState.preview;
+ const inputs=['bankMonth','bankEnd','bankOpening','bankClosing'];for(const id of inputs)$(id).disabled=true;
+ let day,next;try{day=await date();if(!month||month>day.slice(0,7))throw Error('Valitse jo alkanut harjoituskuukausi.');next=await app.statementStatus(month);}finally{for(const id of inputs)$(id).disabled=id!=='bankMonth'&&!!bankState?.preview?.locked;}
+ bankState=next;const old=bankState.saved;bankSavedMonth=month;bankDirty=false;bankVerified=bankState.preview;
  $('bankMonth').value=month;$('bankMonth').max=day.slice(0,7);$('bankEnd').min=month+'-01';$('bankEnd').max=bankState.latestEnd;$('bankEnd').value=old?.end||bankState.latestEnd;
  const opening=old?.opening_cents??bankState.previousClosing;
  $('bankOpening').value=opening==null?'':decimal(opening);$('bankClosing').value=old==null?'':decimal(old.closing_cents);
@@ -224,7 +225,7 @@ function bankControls(){
   bankRows=fromCanonical(result.rows);invalidateBank();bankVerified=result.preview;drawBankRows();statementMessage(bankVerified,false);$('statementFile').value='';$('statementText').value='';
  });
 }
-async function tab(key){activeTab=key;document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.tab===key)));document.querySelectorAll('.panel').forEach(p=>p.hidden=p.id!==key);if(key==='sales')await sales();if(key==='buy')await purchases();if(key==='journal')await journal();if(key==='bank')await bankTab();}
+async function tab(key){if(key==='bank'){$('bank').hidden=true;try{await bankTab();}catch(e){if(activeTab==='bank')$('bank').hidden=false;throw e;}}activeTab=key;document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.tab===key)));document.querySelectorAll('.panel').forEach(p=>p.hidden=p.id!==key);if(key==='sales')await sales();if(key==='buy')await purchases();if(key==='journal')await journal();}
 async function refresh(){const d=await date();$('date').value=d;$('month').value=d.slice(0,7);await tab(activeTab);}
 try{
  if(!navigator.locks||!crypto.randomUUID)throw Error('Avaa harjoitus tavallisessa ajantasaisessa Chrome-selaimessa. Tallennusta ei voi turvallisesti käyttää tässä selaimessa.');

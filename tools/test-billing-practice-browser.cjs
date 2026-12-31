@@ -37,7 +37,7 @@ const root=path.join(__dirname,'../billing/practice');
  // and persisted month-to-month balances. All inputs are invented locally.
  await page.locator('#purchaseSupplier').selectOption({label:'TEST Tekniikka Oy'});await page.locator('#purchaseKind').selectOption('RECEIPT');await page.locator('#purchaseVat').selectOption('1350');await page.locator('#purchase').click();await page.getByText('TEST-ostotosite saapui vastaanottoon.',{exact:false}).waitFor();await page.getByRole('button',{name:'Hyväksy saapunut TEST-tosite'}).click();await page.getByText('TEST-ostotosite tallennettu.',{exact:false}).waitFor();
  await page.locator('#date').fill('2027-01-31');await page.locator('#advance').click();await page.getByText('Harjoituspäivä päivitetty.',{exact:true}).waitFor();
- await page.getByRole('button',{name:'Tiliotteet',exact:true}).click();
+ await page.getByRole('button',{name:'Tiliotteet',exact:true}).click();await page.locator('#statementStatus').filter({hasText:'Uusi TEST-tiliote.'}).waitFor();
  await page.locator('#bankOpening').fill('1000,00');await page.locator('#bankClosing').fill('1007,01');await page.locator('#statementExample').click();
  assert.equal(await page.locator('#statementRows tr').count(),3);
  assert.match(await page.locator('#statementRows tr').last().locator('td').nth(5).innerText(),/1.?007,00/);
