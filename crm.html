@@ -2277,7 +2277,10 @@ async function microsoftAccessTokenSilentOnly() {
   try {
     const app=await initMicrosoft();
     if (!microsoftAccount) return null;
-    return (await app.acquireTokenSilent({scopes:MS_GRAPH_SCOPES,account:microsoftAccount})).accessToken;
+    const auth=await app.acquireTokenSilent({scopes:MS_GRAPH_SCOPES,account:microsoftAccount});
+    const sender=normalizedEmailAddress(auth.account?.username);
+    if(!auth.accessToken||!sender||sender!==normalizedEmailAddress(microsoftAccount?.username))return null;
+    return {token:auth.accessToken,sender};
   } catch(_) { return null; }
 }
 
@@ -2942,7 +2945,7 @@ function updateBulkEmailPreview() {
   const allMode=document.getElementById('bulk-scope')?.value==='all';
   if (countInput) countInput.disabled=allMode;
   const x=bulkEmailCandidateSet();
-  if(start && x.selected.length>BULK_EMAIL_MAX_PER_RUN) start.disabled=true;
+  if(start && (x.selected.length>BULK_EMAIL_MAX_PER_RUN||bulkDeadlineState||window.SuppiloMailSafety.isIncidentTemplate(x.templateId))) start.disabled=true;
   const template=emailTemplates.find(t=>t.id===x.templateId);
   const reminder1=emailTemplates.find(t=>t.id===x.reminder1TemplateId);
   const reminder2=emailTemplates.find(t=>t.id===x.reminder2TemplateId);
@@ -2993,7 +2996,7 @@ function updateBulkEmailPreview() {
       ${x.rejected?.length ? `<details style="margin-top:7px" ${bulkRejectedDetailsOpen?'open':''} ontoggle="bulkRejectedDetailsOpen=this.open"><summary style="cursor:pointer;font-size:11px;color:var(--text2)">Näytä miksi ${x.rejected.length} kontaktia/tiliä hylättiin</summary><div style="margin-top:6px;max-height:220px;overflow:auto">${rejectedRows}</div></details>` : ''}
       ${verifyBtn}
       <div style="font-size:11px;margin-top:9px">Malli: <strong>${template?esc(template.nimi):'ei valittu'}</strong></div>
-      <div style="font-size:11px;margin-top:4px;${x.selected.length>BULK_EMAIL_MAX_PER_RUN?'color:var(--red)':'color:var(--text2)'}">Enintään ${BULK_EMAIL_MAX_PER_RUN} vastaanottajaa per erikseen hyväksytty erä, vähintään minuutin väli. Exchange-rajoitus tai epävarma tulos keskeyttää erän. Muistutukset jäävät pitoon, kunnes toimitus on tarkistettu erikseen.</div>
+      <div style="font-size:11px;margin-top:4px;${x.selected.length>BULK_EMAIL_MAX_PER_RUN?'color:var(--red)':'color:var(--text2)'}">Enintään ${BULK_EMAIL_MAX_PER_RUN} vastaanottajaa per erikseen hyväksytty erä, vähintään minuutin väli. Exchange-rajoitus tai epävarma tulos keskeyttää erän. ${bulkDeadlineState||window.SuppiloMailSafety.isIncidentTemplate(x.templateId)?'Tämä kampanja pidossa: Exchange-toimitus on tarkistettava erikseen.':''}</div>
       <div style="font-size:11px;margin-top:4px;color:var(--text2)">${x.remindersEnabled
         ? 'Muistutukset: +3 pv <strong>'+(reminder1?esc(reminder1.nimi):'ei valittu')+'</strong> · +10 pv <strong>'+(reminder2?esc(reminder2.nimi):'ei valittu')+'</strong>'
         : 'Muistutukset: ei käytössä'}</div>
@@ -3120,7 +3123,12 @@ function reminderIsOverdue(r) {
 // tehtävän "Muistutukset"-rivillä (ks. alempana), ettei sama viisi tilaa
 // kattava switch-logiikka eriydy kahdeksi erilliseksi, ajan myötä eroavaksi
 // versioksi.
+function reminderIncidentHold(r){
+  const p=allProspects.find(x=>x.spara_id===r.tili_id),a=p&&parseActs(p).find(x=>x.id===r.ticket_id);
+  return ['pending','failed','blocked'].includes(r.status)&&(window.SuppiloMailSafety.isIncidentReminder(r,a)||window.SuppiloMailSafety.knownFailure(a));
+}
 function reminderStatusText(r) {
+  if(reminderIncidentHold(r)){const p=allProspects.find(x=>x.spara_id===r.tili_id),a=p&&parseActs(p).find(x=>x.id===r.ticket_id);return 'pidossa: '+window.SuppiloMailSafety.reminderHoldReason(r,a);}
   if (r.status==='sent') return 'lähetys kirjattu (toimitus vahvistamatta) '+fmtDT(r.processed_at);
   if (r.status==='cancelled') {
     const reason=r.cancel_reason==='customer_replied'?'asiakas vastasi':r.cancel_reason==='deal_stage_changed'?'kaupan vaihe muuttui':r.cancel_reason==='manual'?'peruttu käsin':r.cancel_reason==='account_missing'?'tiliä ei löytynyt':r.cancel_reason||'';
@@ -3134,6 +3142,7 @@ function reminderStatusText(r) {
 // Lyhyt, isolla alkukirjaimella oleva versio kortin badge-pilleriin (ks.
 // reminderStatusText yllä pidemmälle, lauseeseen upotettavalle muodolle).
 function reminderStatusBadge(r) {
+  if(reminderIncidentHold(r))return 'Pidossa';
   if (reminderIsOverdue(r)) return 'Erääntynyt';
   return {sent:'Lähetetty',cancelled:'Peruttu',processing:'Käsittelyssä',failed:'Virhe',blocked:'Pidossa'}[r.status]||'Odottaa';
 }
@@ -3159,8 +3168,9 @@ function toggleReminderEdit(id,ctx) {
 async function markReminderRow(r,status,opts) {
   opts=opts||{};
   await sheetPut(`${REMINDER_QUEUE_TAB}!J${r._rowIndex}:N${r._rowIndex}`,
-    [[status, r.created_at, r.claimed_at||'', opts.processedAt||r.processed_at||'', opts.cancelReason||r.cancel_reason||'']]);
+    [[status, r.created_at, opts.claimedAt||r.claimed_at||'', opts.processedAt||r.processed_at||'', opts.cancelReason||r.cancel_reason||'']]);
   r.status=status;
+  if(opts.claimedAt)r.claimed_at=opts.claimedAt;
   if (opts.processedAt) r.processed_at=opts.processedAt;
   if (opts.cancelReason) r.cancel_reason=opts.cancelReason;
   if (opts.lastError!=null) {
@@ -3170,6 +3180,7 @@ async function markReminderRow(r,status,opts) {
 }
 async function saveReminderEdit(id,ctx) {
   const r=reminderQueue.find(x=>x.id===id); if(!r||r._rowIndex==null) return;
+  if(reminderIncidentHold(r)){showToast('Muistutus on pidossa; ei uudelleenajastusta ilman erillistä toimitusvarmistusta.','error');return;}
   const dueRaw=document.getElementById(`reminder-due-${ctx}-${id}`)?.value;
   const tplId=document.getElementById(`reminder-tpl-${ctx}-${id}`)?.value||r.template_id;
   if (!dueRaw) { showToast('Valitse ajankohta','error'); return; }
@@ -3184,7 +3195,9 @@ async function saveReminderEdit(id,ctx) {
     // ikuisesti 'failed'-tilassa eikä processOverdueReminders() löytäisi
     // sitä enää koskaan uudelleen. Tavallisella (jo pending) muistutuksella
     // tämä on harmiton no-op.
-    const preservedStatus=r.status==='blocked'||r.status==='failed'?'blocked':'pending';
+    const original=allProspects.find(p=>p.spara_id===r.tili_id);
+    const activity=original&&parseActs(original).find(a=>a.id===r.ticket_id);
+    const preservedStatus=r.status==='blocked'||window.SuppiloMailSafety.isIncidentReminder(r,activity)||window.SuppiloMailSafety.knownFailure(activity)?'blocked':'pending';
     await sheetPut(`${REMINDER_QUEUE_TAB}!G${r._rowIndex}:J${r._rowIndex}`,[[dueIso,r.order,tplId,preservedStatus]]);
     r.due_at=dueIso; r.template_id=tplId; r.status=preservedStatus;
     showToast('Muistutus päivitetty ✓','success');
@@ -3206,9 +3219,11 @@ async function enqueueReminderSeries({p,ticketId,contactId,senderEmail,recipient
   reminder1TemplateId,reminder2TemplateId,conversationId,ticketCode,baselineStage}) {
   if (!ticketId||reminderRowsForTicket(ticketId).length) return;
   const createdAt=new Date().toISOString();
+  const incident=window.SuppiloMailSafety.isIncidentReminder({template_id:reminder1TemplateId},parseActs(p).find(a=>a.id===ticketId))||window.SuppiloMailSafety.isIncidentReminder({template_id:reminder2TemplateId},parseActs(p).find(a=>a.id===ticketId));
+  const initialStatus=incident?'blocked':'pending';
   const queueRows=[
-    [ticketId+':R1',p.spara_id,ticketId,contactId||'',senderEmail,recipient,bulkAddDaysIso(originalIso,3),'1',reminder1TemplateId,'blocked',createdAt,'','','',conversationId||'',ticketCode||'',originalIso,baselineStage||'','Alkuperäisen viestin toimitusta ei ole vahvistettu'],
-    [ticketId+':R2',p.spara_id,ticketId,contactId||'',senderEmail,recipient,bulkAddDaysIso(originalIso,10),'2',reminder2TemplateId,'blocked',createdAt,'','','',conversationId||'',ticketCode||'',originalIso,baselineStage||'','Alkuperäisen viestin toimitusta ei ole vahvistettu']
+    [ticketId+':R1',p.spara_id,ticketId,contactId||'',senderEmail,recipient,bulkAddDaysIso(originalIso,3),'1',reminder1TemplateId,initialStatus,createdAt,'','','',conversationId||'',ticketCode||'',originalIso,baselineStage||'',''],
+    [ticketId+':R2',p.spara_id,ticketId,contactId||'',senderEmail,recipient,bulkAddDaysIso(originalIso,10),'2',reminder2TemplateId,initialStatus,createdAt,'','','',conversationId||'',ticketCode||'',originalIso,baselineStage||'','']
   ];
   await sheetAppend(`${REMINDER_QUEUE_TAB}!A:S`,queueRows);
   queueRows.forEach(r=>reminderQueue.push({
@@ -3247,19 +3262,21 @@ function bulkRecordTransportError(error){
   if(window.SuppiloMailSafety.isSenderRestriction(error?.message))localStorage.setItem(bulkSenderHoldKey(),'1');
   if(error?.retryUntil)localStorage.setItem(bulkSenderBackoffKey(),String(Math.max(Number(localStorage.getItem(bulkSenderBackoffKey()))||0,error.retryUntil)));
 }
-async function assertBulkSenderAvailable(token){
+async function assertBulkSenderAvailable(token,expectedSender=normalizedEmailAddress(microsoftAccount?.username)){
+  if(!expectedSender||expectedSender!==normalizedEmailAddress(microsoftAccount?.username))throw Error('Outlook-lähettäjää ei voitu varmistaa.');
   if(localStorage.getItem(bulkUncertainAttemptKey()))throw new Error('Edellisen lähetyspyynnön tila on epävarma. Tarkista Outlook ja CRM erikseen; ei uusintaa.');
   if(localStorage.getItem(bulkSenderHoldKey()))throw new Error('Lähettäjätilin rajoitus havaittu. Tarkista Exchange-ylläpidossa; ei automaattista jatkamista.');
   if(Number(localStorage.getItem(bulkSenderBackoffKey()))>Date.now())throw new Error('Outlook pyysi odottamaan (Retry-After). Erää ei jatketa automaattisesti.');
   const since=new Date(Date.now()-24*60*60*1000).toISOString();
-  let next='https://graph.microsoft.com/v1.0/me/messages?$filter='+encodeURIComponent('receivedDateTime ge '+since)+'&$select=subject,body,bodyPreview&$top=100';
+  let next='https://graph.microsoft.com/v1.0/me/messages?$filter='+encodeURIComponent('receivedDateTime ge '+since)+'&$select=subject,body,bodyPreview,from,sender&$top=100';
   // Read only the bounded recent mailbox report window, using existing Mail.Read.
   for(let page=0;next && page<20;page++){
     const u=new URL(next);if(u.origin!=='https://graph.microsoft.com'||!u.pathname.startsWith('/v1.0/'))throw Error('Outlook-tarkistus epäonnistui.');
     const r=await fetch(next,{headers:{Authorization:`Bearer ${token}`}});
     if(!r.ok)throw await graphSubmissionError(r);
     const data=await r.json();if(!Array.isArray(data.value))throw Error('Outlook-tarkistuksen tulos puuttuu.');
-    if(data.value.some(m=>window.SuppiloMailSafety.isSenderRestriction([m.subject,m.bodyPreview,m.body?.content].join(' ')))){
+    if(expectedSender!==normalizedEmailAddress(microsoftAccount?.username))throw Error('Outlook-lähettäjä vaihtui.');
+    if(data.value.some(m=>window.SuppiloMailSafety.isSystemSenderRestriction(m))){
       localStorage.setItem(bulkSenderHoldKey(),'1');throw new Error('Microsoftin lähettäjätilin rajoitus 550 5.1.8 havaittu. Ei automaattista jatkamista.');
     }
     next=data['@odata.nextLink']||null;
@@ -3284,6 +3301,7 @@ async function startBulkEmailSend() {
   if (!template) { showToast('Valitse sähköpostimalli','error'); return; }
   if (x.remindersEnabled && (!reminder1Template||!reminder2Template)) { showToast('Valitse molemmat muistutusviestipohjat tai poista muistutukset käytöstä','error'); return; }
   if (!x.selected.length) { showToast('Lähetettäviä vastaanottajia ei löytynyt','error'); return; }
+  if(deadline||window.SuppiloMailSafety.isIncidentTemplate(x.templateId)){showToast('Tämä kampanja on pidossa. Toimitus on tarkistettava erikseen Exchange-ylläpidossa; ei uusintaa.','error');return;}
   if (x.selected.length>BULK_EMAIL_MAX_PER_RUN) {showToast('Erä ylittää turvallisen kertarajan. Massalähetys ei käynnistynyt.','error');return;}
   if (!template.aihe?.trim() || !template.sisalto?.trim()) { showToast('Valitulta mallilta puuttuu aihe tai sisältö','error'); return; }
   if (/\{\{avausviesti\}\}/.test(`${template.aihe||''}\n${template.sisalto||''}`)) {
@@ -3294,7 +3312,7 @@ async function startBulkEmailSend() {
     }
   }
   if (x.remindersEnabled && (!reminder1Template.aihe?.trim()||!reminder1Template.sisalto?.trim()||!reminder2Template.aihe?.trim()||!reminder2Template.sisalto?.trim())) { showToast('Muistutusmallilta puuttuu aihe tai sisältö','error'); return; }
-  const reminderConfirm=x.remindersEnabled?`\nMuistutus 1 (+3 pv): ${reminder1Template.nimi}\nMuistutus 2 (+10 pv): ${reminder2Template.nimi}\nMuistutukset tallennetaan pitoon: toimitus pitää tarkistaa ennen jatkoviestiä.`:'\nMuistutukset: ei käytössä';
+  const reminderConfirm=x.remindersEnabled?`\nMuistutus 1 (+3 pv): ${reminder1Template.nimi}\nMuistutus 2 (+10 pv): ${reminder2Template.nimi}\nMuistutukset perutaan, jos asiakas vastaa tai kaupan vaihe muuttuu. Lähettäjärajoitus tai tiedossa oleva toimitusvirhe pitää muistutuksen pidossa.`:'\nMuistutukset: ei käytössä';
   const segmentList=[...x.segments].join(', ');
   if (!confirm(`Lähetetäänkö ${x.selected.length} henkilökohtaista sähköpostia Outlook-tililtäsi?\n\nProjekti: ${x.projekti}\nSegmentit: ${segmentList}\nKaupan tilat: ${[...x.stages].join(', ')}\nMalli: ${template.nimi}${reminderConfirm}\n\nVähintään minuutin lähetysväli. Outlookin hyväksyntä ei vahvista vastaanottajalle toimitusta. Erä pysähtyy virheeseen ilman automaattista uusintaa.\\nMicrosoft 365 ei ole massapostipalvelu; varmista, että lähetys on sallittu ja lähettäjätilin tila kunnossa.${deadline?'\n\nMääräaikakampanja: älä käynnistä samanaikaisesti toisessa selaimessa. Epävarmaa lähetystä ei yritetä uudelleen.':''}`)) return;
 
@@ -3434,7 +3452,7 @@ function defaultSoittoyritysAihe(p) { return 'Soittoyritys '+(soittoyritysCount(
 function maybeCreateSoittoyritysTask(p,acts,nowIso,contactId) {
   if (soittoyritysCount(acts)>0) return;
   acts.push({id:'TK'+Date.now()+'_call1',tyyppi:'soitto',tila:TASK_TILA.soitto[0],done:false,
-    aihe:'Soittoyritys 1',tekija:null,muistiinpanot:'Automaattiset +3/+10 pv -muistutukset lähetetty, asiakas ei ole vastannut — aika soittaa.',
+    aihe:'Soittoyritys 1',tekija:null,muistiinpanot:'Automaattiset +3/+10 pv -muistutukset hyväksytty Outlookiin, toimitus ei vahvistettu. Tarkista viestit ennen mahdollista soittoa.',
     created_at:nowIso,due_date:nowIso.slice(0,10),contactId:contactId||null});
 }
 function contactHasReplySince(p,contactId,sinceIso) {
@@ -3442,35 +3460,114 @@ function contactHasReplySince(p,contactId,sinceIso) {
   return parseActs(p).some(a=>a.tyyppi==='sahkoposti' && (!contactId||a.contactId===contactId) &&
     (a.thread||[]).some(t=>t.dir==='in' && !window.SuppiloMailSafety.isDeliveryNotice([t.subject,t.preview].join(' ')) && (!since||!t.ts||Date.parse(t.ts)>=since)));
 }
-// Graph 202 and Sent Items are not delivery evidence. The browser does not
-// possess Exchange Message Trace access. Retain the exact reminders, and do
-// not automatically dispatch or create a call task from an uncertain series.
-// A future provider-verified, separately reviewed workflow is needed to
-// release a hold; editing the due date must not re-arm it.
-async function processOverdueReminders(existingToken) {
+// Exact incident reminders are held without editing their dates/status. Other
+// ordinary reminders retain the original workflow, subject to a sender health
+// check and known delivery-failure suppression. No incident release operation
+// exists until a separately verified Exchange trace and owner review.
+async function processOverdueReminders(authContext) {
   const due=reminderQueue.filter(r=>r.status==='pending' && r.due_at && Date.parse(r.due_at)<=Date.now() && r._rowIndex!=null);
-  if(!due.length)return;
-  let held=0,cancelled=0,failed=0;
-  for(const r of due){
-    try{
+  if (!due.length) return;
+  const auth=authContext||await microsoftAccessTokenSilentOnly();
+  const token=auth?.token,sender=normalizedEmailAddress(auth?.sender);
+  if (!token||!sender||sender!==normalizedEmailAddress(microsoftAccount?.username)) {
+    showToast(`${due.length} ajastettu muistutus${due.length===1?'':'a'} odottaa lähetystä — yhdistä Outlook Asetuksista`,'error');
+    return;
+  }
+  let sent=0,cancelled=0,failed=0,held=0,stopped='';
+  for (const r of due) {
+    try {
+      if(window.SuppiloMailSafety.isIncidentReminder(r,null)){held++;continue;}
       const p=allProspects.find(x=>x.spara_id===r.tili_id);
-      if(!p){await markReminderRow(r,'cancelled',{cancelReason:'account_missing'});cancelled++;continue;}
-      if(contactHasReplySince(p,r.contact_id,r.original_sent_at)){await markReminderRow(r,'cancelled',{cancelReason:'customer_replied'});cancelled++;continue;}
-      const currentStage=bulkCurrentDealStage(p,parseActs(p));
-      const expected=currentStage==='Sovi tapaaminen'&&r.baseline_stage!=='Sovi tapaaminen';
-      if(r.baseline_stage&&currentStage!==r.baseline_stage&&!expected){await markReminderRow(r,'cancelled',{cancelReason:'deal_stage_changed'});cancelled++;continue;}
-      const original=parseActs(p).find(a=>a.id===r.ticket_id&&a.contactId===r.contact_id&&a.tyyppi==='sahkoposti');
-      const reason=window.SuppiloMailSafety.reminderHoldReason(r,original);
-      // Re-read exact queue record before writing; no claim or mail side effect.
-      const row=(await sheetGet(`${REMINDER_QUEUE_TAB}!A${r._rowIndex}:J${r._rowIndex}`))[0];
-      if(row?.[0]!==r.id||row[2]!==r.ticket_id||row[9]!=='pending')continue;
-      await markReminderRow(r,'blocked',{lastError:reason});held++;
-      if(currentId===p.spara_id){renderActivities(p);renderTaskList(p);}
-    }catch(e){failed++;console.error('Muistutuksen pito epäonnistui',r.id);break;}
+      if (!p) { await markReminderRow(r,'cancelled',{cancelReason:'account_missing'}); cancelled++; continue; }
+      const acts=parseActs(p);
+      const original=acts.find(a=>a.id===r.ticket_id&&a.tyyppi==='sahkoposti');
+      if(window.SuppiloMailSafety.isIncidentReminder(r,original)||window.SuppiloMailSafety.knownFailure(original)){held++;continue;}
+      if(!sender||normalizedEmailAddress(r.sender_email)!==sender){held++;continue;}
+      // Yhden kontaktin +3/+10 pv -sarjan viestit ovat Graphissa erillisiä
+      // keskusteluja. Siksi vastausta ei saa etsiä vain alkuperäisestä
+      // ticket_id:stä: myös vastaus ensimmäiseen muistutukseen keskeyttää
+      // sarjan. Rajataan vastaus alkuperäisen lähetyksen jälkeiseen aikaan,
+      // jotta vanha kirjeenvaihto ei peru uutta sarjaa.
+      if (contactHasReplySince(p,r.contact_id,r.original_sent_at)) { await markReminderRow(r,'cancelled',{cancelReason:'customer_replied'}); cancelled++; continue; }
+      // Kauppa on edennyt (tai suljettu) sen jälkeen kun baseline_stage
+      // tallennettiin muistutusta ajastettaessa. Poikkeus: "nyt Sovi
+      // tapaaminen, baseline jotain muuta" EI peru — ennen advanceDealToSovi
+      // Tapaaminen():n lisäämistä yksittäiset (ei-massa-)lähetykset eivät
+      // koskaan siirtäneet korttia, jolloin vanhoilla, jo jonossa olevilla
+      // riveillä baseline_stage jäi virheellisesti Kontaktoi/Tietojenkeruu-
+      // tasolle. Ilman tätä poikkeusta käyttäjän KÄSIN Kanbanissa tekemä
+      // korjaus (siirto Sovi tapaamiseen, koska se ei siirtynyt itsestään)
+      // peruisi virheellisesti juuri ne muistutukset jotka pitäisi yhä
+      // lähettää — vaikka asiakas ei ollut vastannut eikä kauppa ollut
+      // oikeasti edennyt mihinkään. Sovi tapaamisesta ETEENPÄIN eteneminen
+      // (tai minkä tahansa baselinen suljettu tila) peruu yhä normaalisti.
+      const currentStage=bulkCurrentDealStage(p,acts);
+      const isExpectedFirstTouchProgression=currentStage==='Sovi tapaaminen' && r.baseline_stage!=='Sovi tapaaminen';
+      if (r.baseline_stage && currentStage!==r.baseline_stage && !isExpectedFirstTouchProgression) { await markReminderRow(r,'cancelled',{cancelReason:'deal_stage_changed'}); cancelled++; continue; }
+      const template=emailTemplates.find(t=>t.id===r.template_id);
+      if (!template?.aihe?.trim() || !template?.sisalto?.trim()) { await markReminderRow(r,'failed',{lastError:'Viestipohja puuttuu tai on tyhjä'}); failed++; continue; }
+      const c=allContacts.find(x=>x.id===r.contact_id)||{nimi:''};
+      const rendered=renderBulkTemplate(template,p,c);
+      const ticketCode=newTicketCode();
+      const message={
+        subject:rendered.subject,
+        body:{contentType:'HTML',content:rendered.bodyHtml+ticketTagHtml(ticketCode)},
+        toRecipients:[{emailAddress:{address:r.recipient_email}}]
+      };
+      // Do not change unrelated pending queue records merely because a sender is
+      // restricted or the check is unavailable. Stop the run before dispatch.
+      try{await assertBulkSenderAvailable(token,sender);}catch(e){bulkRecordTransportError(e);stopped=String(e?.message||e).slice(0,200);break;}
+      const fresh=(await sheetGet(`${REMINDER_QUEUE_TAB}!A${r._rowIndex}:J${r._rowIndex}`))[0];
+      if(fresh?.[0]!==r.id||fresh[2]!==r.ticket_id||normalizedEmailAddress(fresh[4])!==sender||normalizedEmailAddress(fresh[5])!==normalizedEmailAddress(r.recipient_email)||fresh[6]!==r.due_at||fresh[8]!==r.template_id||fresh[9]!=='pending')continue;
+      if(sender!==normalizedEmailAddress(microsoftAccount?.username)){stopped='Outlook-lähettäjä vaihtui.';break;}
+      localStorage.setItem(bulkUncertainAttemptKey(),r.id);
+      await markReminderRow(r,'processing',{claimedAt:new Date().toISOString()});
+      if(sender!==normalizedEmailAddress(microsoftAccount?.username))throw Error('Outlook-lähettäjä vaihtui.');
+      const created=await createAndSendGraphMessage(token,message);
+      const nowIso=new Date().toISOString();
+      const threadEntry={dir:'out',graphId:created.id,ts:nowIso,subject:rendered.subject,
+        preview:truncateEmailBody(htmlToPlainText(rendered.bodyHtml))};
+      // tekija:null — sama periaate kuin initVirtualKaupat():n passiivisella
+      // taustatäytöllä: tämä on sovelluksen itsensä laukaisema automaattinen
+      // lähetys, ei kenenkään tietoinen "lähetä tämä nyt" -klikkaus, joten
+      // sille ei ole oikeaa ihmiskäsittelijää merkittäväksi.
+      acts.push({id:'TK'+Date.now()+'_r'+r.order,tyyppi:'sahkoposti',tila:'Toimitettu',done:true,transportState:'submitted',transportRecipient:normalizedEmailAddress(r.recipient_email),reminderQueueId:r.id,
+        aihe:rendered.subject,
+        teksti:`Automaattinen muistutus (+${r.order==='1'?'3':'10'} pv): ${rendered.subject} → ${r.recipient_email}`,
+        tekija:null,muistiinpanot:null,bodyHtml:emailDraftBodyTooLarge(rendered.bodyHtml)?null:rendered.bodyHtml,
+        created_at:nowIso,completed_at:nowIso,due_date:null,contactId:r.contact_id||null,
+        conversationId:created.conversationId||null,ticketCode,thread:[threadEntry]});
+      // +10 pv -muistutus (viimeinen sarjassa) juuri lähti onnistuneesti
+      // eikä asiakas ollut vastannut (muuten tämä rivi olisi peruttu jo
+      // ylempänä) — ks. maybeCreateSoittoyritysTask: käyttäjän oma idea,
+      // seuraava askel on nyt selkeästi puhelinsoitto. Vain jos kauppa on
+      // yhä Sovi tapaamisessa (ei edennyt/sulkeutunut matkalla).
+      if (r.order==='2' && currentStage==='Sovi tapaaminen') maybeCreateSoittoyritysTask(p,acts,nowIso,r.contact_id);
+      p.aktiviteetit=JSON.stringify(acts);
+      await saveCrmState(p);
+      await markReminderRow(r,'sent',{processedAt:nowIso});
+      localStorage.removeItem(bulkUncertainAttemptKey());
+      sent++;
+      if (currentId===p.spara_id) { renderActivities(p); renderTaskList(p); }
+    } catch(e) {
+      console.error('Muistutuksen automaattilähetys epäonnistui',r.id,e);
+      bulkRecordTransportError(e);
+      // A dispatch attempt may have been accepted even if the response or CRM
+      // write failed. Leave it held/processing and never automatically replay.
+      if(r.status==='processing'||localStorage.getItem(bulkUncertainAttemptKey())===r.id){try{await markReminderRow(r,'blocked',{lastError:'Epävarma lähetyspyyntö; tarkista Outlook erikseen'});}catch(_){}}
+      failed++;stopped='Epävarma lähetys tai kirjaus; ajo keskeytetty.';break;
+    }
+    await bulkDelay(BULK_EMAIL_DELAY_MS);
   }
   updateSummary(); applyFilters(); renderDashboard();
-  if(document.getElementById('tab-kanban')?.classList.contains('active'))renderKanban();
-  showToast(`${held} muistutusta pidossa, ${cancelled} peruttu. ${failed?'Pitoon kirjaaminen epäonnistui; mitään ei lähetetty.':'Ei automaattisia lähetyksiä ilman toimitusvarmistusta.'}`,'error');
+  if (document.getElementById('tab-kanban')?.classList.contains('active')) renderKanban();
+  const parts=[];
+  if (sent) parts.push(sent+' Outlookiin hyväksytty (ei toimitusvahvistusta)');
+  if(held)parts.push(held+' pidossa; muistutukset säilytetty');
+  if(stopped)parts.push(stopped);
+  if (cancelled) parts.push(cancelled+' peruttu (asiakas oli jo vastannut tai kauppa edennyt)');
+  if (failed) parts.push(failed+' epäonnistui');
+  if (parts.length) showToast('Ajastetut muistutukset: '+parts.join(', '),failed||held||stopped?'error':'success');
 }
 
 // Avaa saman lomakkeen tilin Tehtävät-välilehden "✉️ Sähköposti"-tyypin
@@ -3912,12 +4009,17 @@ async function sendOutlookEmail() {
   const bodyEmpty=!bodyEl.textContent.trim() && !bodyEl.querySelector('img,a');
   if (!to||!subject||bodyEmpty) { showToast('Vastaanottaja, aihe ja viesti ovat pakollisia','error'); return; }
   const reminderConfig=emailReminderSelection(to); if (!reminderConfig) return;
+  const selectedTemplate=document.getElementById('email-template-picker')?.value||'';
+  const pIncident=allProspects.find(p=>p.spara_id===emailDraftContext.tiliId);
+  const oldActivity=pIncident&&parseActs(pIncident).find(a=>a.id===emailDraftContext.taskId);
+  if(window.SuppiloMailSafety.isIncidentTemplate(selectedTemplate)||window.SuppiloMailSafety.isIncidentTemplate(oldActivity?.bulkTemplateId)){showToast('Kampanjan lähetys on pidossa; ei uusintaa.','error');return;}
   const btn=document.getElementById('email-send-btn');
   if (!confirm(`Lähetetäänkö sähköposti Outlook-tililtä ${recipientPhrase(to)}?${reminderConfig.enabled?'\n\nSamalla ajastetaan muistutukset +3 ja +10 päivää.':''}`)) return;
   btn.disabled=true; btn.textContent='Lähetetään…';
   let reminderQueueError=null;
   try {
     const token=await microsoftAccessToken();
+    if(localStorage.getItem(bulkSenderHoldKey())||localStorage.getItem(bulkUncertainAttemptKey())||Number(localStorage.getItem(bulkSenderBackoffKey()))>Date.now())throw Error('Lähettäjän tila tai aiempi lähetyspyyntö on tarkistettava erikseen.');
     const p=allProspects.find(x=>x.spara_id===emailDraftContext.tiliId);
     const acts=p?parseActs(p):[];
     let task=(p&&emailDraftContext.taskId) ? acts.find(a=>a.id===emailDraftContext.taskId) : null;
@@ -3967,13 +4069,13 @@ async function sendOutlookEmail() {
         // tekija: viestin lähettäjä on muokannut/edistänyt tätä tikettiä,
         // joten hänestä tulee sen käsittelijä (sama periaate kuin lomake-/
         // tilavalinta-/Kanban-muokkauksilla).
-        Object.assign(task,{tila:'Lähetettäväksi hyväksytty',done:true,transportState:'submitted',transportRecipient:to.trim().toLowerCase(),aihe:subject,teksti,bodyHtml:storableBodyHtml,
+        Object.assign(task,{tila:'Toimitettu',done:true,transportState:'submitted',transportRecipient:to.trim().toLowerCase(),aihe:subject,teksti,bodyHtml:storableBodyHtml,
           updated_at:threadEntry.ts,completed_at:threadEntry.ts,tekija,
           contactId:emailDraftContext.contactId||task.contactId||null,
           conversationId:created.conversationId||task.conversationId||null, ticketCode,...reminderFields});
       } else {
         const completed_at=new Date().toISOString();
-        sentTask={id:'TK'+Date.now(),tyyppi:'sahkoposti',tila:'Lähetettäväksi hyväksytty',done:true,transportState:'submitted',transportRecipient:to.trim().toLowerCase(),
+        sentTask={id:'TK'+Date.now(),tyyppi:'sahkoposti',tila:'Toimitettu',done:true,transportState:'submitted',transportRecipient:to.trim().toLowerCase(),
           aihe:subject,teksti,tekija,muistiinpanot:null,bodyHtml:storableBodyHtml,created_at:completed_at,completed_at,
           due_date:null,contactId:emailDraftContext.contactId||null,
           conversationId:created.conversationId||null,ticketCode,thread:[threadEntry],...reminderFields};
@@ -4035,12 +4137,17 @@ async function scheduleOutlookEmail(deferredIso) {
   if (!to||!subject||bodyEmpty) { showToast('Vastaanottaja, aihe ja viesti ovat pakollisia','error'); return; }
   if (!deferredIso || Date.parse(deferredIso)<=Date.now()) { showToast('Valitse tuleva ajankohta','error'); return; }
   const reminderConfig=emailReminderSelection(to); if (!reminderConfig) return;
+  const selectedTemplate=document.getElementById('email-template-picker')?.value||'';
+  const pIncident=allProspects.find(p=>p.spara_id===emailDraftContext.tiliId);
+  const oldActivity=pIncident&&parseActs(pIncident).find(a=>a.id===emailDraftContext.taskId);
+  if(window.SuppiloMailSafety.isIncidentTemplate(selectedTemplate)||window.SuppiloMailSafety.isIncidentTemplate(oldActivity?.bulkTemplateId)){showToast('Kampanjan lähetys on pidossa; ei uusintaa.','error');return;}
   if (!confirm(`Ajastetaanko sähköposti lähtemään ${fmtDT(deferredIso)} ${recipientPhrase(to)}?${reminderConfig.enabled?'\n\nSamalla ajastetaan muistutukset +3 ja +10 päivää alkuperäisestä lähetysajasta.':''}`)) return;
   const btn=document.getElementById('email-schedule-confirm-btn');
   if (btn) { btn.disabled=true; btn.textContent='Ajastetaan…'; }
   let reminderQueueError=null;
   try {
     const token=await microsoftAccessToken();
+    if(localStorage.getItem(bulkSenderHoldKey())||localStorage.getItem(bulkUncertainAttemptKey())||Number(localStorage.getItem(bulkSenderBackoffKey()))>Date.now())throw Error('Lähettäjän tila tai aiempi lähetyspyyntö on tarkistettava erikseen.');
     const p=allProspects.find(x=>x.spara_id===emailDraftContext.tiliId);
     const acts=p?parseActs(p):[];
     let task=(p&&emailDraftContext.taskId) ? acts.find(a=>a.id===emailDraftContext.taskId) : null;
@@ -4386,7 +4493,7 @@ async function fetchInboxEmailsSince(token,sinceIso) {
 }
 async function cancelPendingRemindersForReply(p,contactId,replyIso) {
   const replyAt=Date.parse(replyIso||'')||Date.now();
-  const rows=reminderQueue.filter(r=>r.tili_id===p.spara_id && r.contact_id===contactId &&
+  const rows=reminderQueue.filter(r=>r.tili_id===p.spara_id && r.contact_id===contactId && !reminderIncidentHold(r) &&
     (r.status==='pending'||r.status==='failed'||r.status==='blocked') && r._rowIndex!=null &&
     (!r.original_sent_at || !Date.parse(r.original_sent_at) || Date.parse(r.original_sent_at)<=replyAt));
   for (const r of rows) await markReminderRow(r,'cancelled',{cancelReason:'customer_replied',processedAt:new Date().toISOString()});
@@ -4488,7 +4595,7 @@ async function syncInboxRepliesOnLogin(token) {
   // CRM:ssä jo näkyvä vastaus korjaa jonon heti cancelled-tilaan eikä vasta
   // muistutuksen erääntymishetkellä.
   let cancelled=0;
-  for (const r of reminderQueue.filter(r=>(r.status==='pending'||r.status==='failed'||r.status==='blocked')&&r._rowIndex!=null)) {
+  for (const r of reminderQueue.filter(r=>!reminderIncidentHold(r)&&(r.status==='pending'||r.status==='failed'||r.status==='blocked')&&r._rowIndex!=null)) {
     const p=prospectById.get(r.tili_id);
     if(p&&contactHasReplySince(p,r.contact_id,r.original_sent_at)) {
       await markReminderRow(r,'cancelled',{cancelReason:'customer_replied',processedAt:new Date().toISOString()});
@@ -4504,7 +4611,8 @@ async function syncInboxThenProcessReminders() {
   if(loginInboxSyncPromise) return loginInboxSyncPromise;
   loginInboxSyncPromise=(async()=>{
     const dueCount=reminderQueue.filter(r=>r.status==='pending'&&r.due_at&&Date.parse(r.due_at)<=Date.now()).length;
-    const token=await microsoftAccessTokenSilentOnly();
+    const auth=await microsoftAccessTokenSilentOnly();
+    const token=auth?.token;
     if(!token) {
       if(dueCount) showToast(`${dueCount} ajastettu muistutus${dueCount===1?'':'a'} odottaa lähetystä — yhdistä Outlook Asetuksista`,'error');
       return;
@@ -4517,7 +4625,7 @@ async function syncInboxThenProcessReminders() {
       showToast('Inboxin tarkistus epäonnistui — ajastettuja muistutuksia ei lähetetty','error');
       return;
     }
-    await processOverdueReminders(token);
+    await processOverdueReminders(auth);
   })();
   try { await loginInboxSyncPromise; } finally { loginInboxSyncPromise=null; }
 }
@@ -6056,17 +6164,19 @@ function communicationProgress(p) {
   if (email) {
     const scheduledAt=Date.parse(email.scheduledSendAt||'');
     if (email.tila==='Ajastettu' && Number.isFinite(scheduledAt) && scheduledAt>now) originalState='pending';
-    else if (window.SuppiloMailSafety.hasVerifiedDelivery(email)) originalState='sent';
-    else if ((email.thread||[]).some(item=>item.dir==='out')||email.tila==='Toimitettu'||email.transportState||
-      (email.tila==='Ajastettu'&&Number.isFinite(scheduledAt)&&scheduledAt<=now)) originalState='overdue';
+    else if ((email.thread||[]).some(item=>item.dir==='out') || email.tila==='Toimitettu'||email.done||
+      (email.tila==='Ajastettu'&&Number.isFinite(scheduledAt)&&scheduledAt<=now)) originalState='sent';
   }
   const rows=(series?.rows||(email?.id?reminderRowsForTicket(email.id):[]))
     .slice().sort((a,b)=>(Number(a.order)||0)-(Number(b.order)||0));
   const reminderOrders=rows.length?[1,2]:[];
+  const incident=rows.some(r=>window.SuppiloMailSafety.isIncidentReminder(r,email))||window.SuppiloMailSafety.isIncidentTemplate(email?.bulkTemplateId);
+  if(incident||window.SuppiloMailSafety.knownFailure(email))originalState='overdue';
   const states=[originalState,...reminderOrders.map(order=>{
     const row=rows.find(r=>Number(r.order)===order);
     const status=String(row?.status||'').toLowerCase();
-    if (['sent','delivered','toimitettu'].includes(status)) return 'overdue'; // historical queue status is not delivery proof
+    if(incident&&status!=='cancelled')return 'overdue';
+    if (['sent','delivered','toimitettu'].includes(status)) return 'sent';
     if (['failed','error','blocked'].includes(status)) return 'overdue';
     if (['cancelled','canceled','peruttu'].includes(status)) return 'cancelled';
     if (['pending','processing','queued','scheduled','ajastettu'].includes(status)) {
@@ -6085,7 +6195,7 @@ function communicationProgress(p) {
 }
 function communicationProgressHtml(progress) {
   const alert=progress.states.includes('overdue');
-  return `<div class="kc-comm"${alert?' style="color:var(--red)"':''}>✉️ ${progress.delivered}/${progress.total} toimitettu${alert?' · tarkistettava':''}
+  return `<div class="kc-comm"${alert?' style="color:var(--red)"':''}>✉️ ${progress.delivered}/${progress.total} lähetys kirjattu${alert?' · tarkistettava':''}
     <div class="kc-comm-bars" aria-label="Viestinnän vaihe ${progress.delivered}/${progress.total}">${progress.states.map(state=>`<span class="kc-comm-bar ${state}"></span>`).join('')}</div>
   </div>`;
 }
@@ -6757,6 +6867,7 @@ function reminderEditControls(r,ctx) {
   // 'failed' sallitaan myös — muokkaus+tallennus on ainoa tapa yrittää
   // epäonnistunutta muistutusta uudelleen (ks. saveReminderEdit, joka
   // nollaa tilan takaisin 'pending':ksi tallennuksen yhteydessä).
+  if(reminderIncidentHold(r))return '<div style="font-size:11px;color:var(--text2);margin-top:8px">Toimitus tarkistettava erikseen. Muistutuksen tiedot säilytetään.</div>';
   if (!['pending','failed','blocked'].includes(r.status)) return '';
   if (r._rowIndex==null) return `<div style="font-size:11px;color:var(--text2);margin-top:8px">Juuri luotu — päivitä sivu, niin tätä voi muokata tai perua.</div>`;
   return `<div id="reminder-edit-${ctx}-${r.id}" style="display:none;margin-top:8px;padding-top:8px;border-top:1px solid var(--border);flex-direction:column;gap:6px">
@@ -12536,7 +12647,7 @@ async function saveGlobalTask() {
               Automaattiset muistutukset
             </label>
             <div style="font-size:10px;color:var(--text2);margin-top:4px">
-              Muistutus 1 ajastetaan +3 päivää ja muistutus 2 +10 päivää. Ne jäävät pitoon, kunnes alkuperäinen toimitus on varmistettu ja jatkolähetys tarkistettu.
+              Muistutus 1 ajastetaan +3 päivää ja muistutus 2 +10 päivää. Lähettäjärajoitus ja tiedossa oleva toimitusvirhe estävät jatkolähetyksen.
               Muistutukset perutaan, jos asiakas vastaa tai kaupan vaihe muuttuu.
             </div>
           </div>
@@ -12562,7 +12673,7 @@ async function saveGlobalTask() {
         </div>
         <div id="bulk-preview" style="margin-top:14px"></div>
         <div style="font-size:11px;color:var(--text2);margin-top:10px;line-height:1.5">
-          Enintään 10 vastaanottajaa per erikseen hyväksytty erä, vähintään minuutin väli. Sama kampanja ei uusi epävarmaa lähetystä. Exchange-rajoitus tai virhe pysäyttää erän; ei automaattista jatkamista. Muistutukset tallennetaan pitoon. Outlookin hyväksyntä ei ole toimitusvahvistus.
+          Enintään 10 vastaanottajaa per erikseen hyväksytty erä, vähintään minuutin väli. Sama kampanja ei uusi epävarmaa lähetystä. Exchange-rajoitus tai virhe pysäyttää erän; ei automaattista jatkamista. Muistutukset tarkistetaan ennen lähetystä; määräaikakampanja on pidossa. Outlookin hyväksyntä ei ole toimitusvahvistus.
         </div>
         <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:18px">
           <button class="btn btn-ghost" onclick="closeBulkEmailModal()">Peruuta</button>

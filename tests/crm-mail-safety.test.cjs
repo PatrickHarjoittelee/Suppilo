@@ -20,6 +20,8 @@ test('sender restriction and delivery notices are not contacts replying',()=>{
  assert.equal(api.isSenderRestriction('550 5.1.1 user unknown'),false);
  assert.equal(api.isDeliveryNotice('Ei voitu toimittaa: TEST'),true);assert.equal(api.isDeliveryNotice('Undeliverable: TEST'),true);
  assert.equal(api.isDeliveryNotice('Kiitos kiinnostavasta viestistä'),false);
+ const notice={subject:'Undeliverable: TEST',bodyPreview:'550 5.1.8 Access denied, bad outbound sender',from:{emailAddress:{address:'postmaster@example.invalid'}}};
+ assert.equal(api.isSystemSenderRestriction(notice),true);assert.equal(api.isSystemSenderRestriction({...notice,from:{emailAddress:{address:'human@example.invalid'}}}),false);assert.equal(api.isSystemSenderRestriction({...notice,subject:'FW: quoted information'}),false);
 });
 test('Retry-After seconds and HTTP date; no automatic replay path',()=>{
  const now=Date.parse('2026-12-31T12:00:00Z');assert.equal(api.retryUntil('120',now),now+120000);assert.equal(api.retryUntil('Thu, 31 Dec 2026 12:05:00 GMT',now),now+300000);assert.equal(api.retryUntil('invalid',now),0);
@@ -27,8 +29,14 @@ test('Retry-After seconds and HTTP date; no automatic replay path',()=>{
  assert.match(bulk,/x\.selected\.length>BULK_EMAIL_MAX_PER_RUN/);assert.match(bulk,/await assertBulkSenderAvailable\(token\)/);assert.match(bulk,/bulkRecordTransportError\(e\);[\s\S]*?break;/);assert.match(src,/const BULK_EMAIL_DELAY_MS = 60000;/);
  assert.match(bulk,/transportState:'submitted'/);assert.match(bulk,/localStorage.setItem\(bulkUncertainAttemptKey\(\),[\s\S]*?await createAndSendGraphMessage/);assert.match(src,/if\(sendRes.status!==202\)throw Error/);assert.match(bulk,/stopped='Kirjaus epäonnistui/);assert.doesNotMatch(bulk,/tila:'Toimitettu'/);
 });
-test('reminder worker has no email or call dispatch, original preserved; blocked rows stay blocked on edit',()=>{
+test('exact campaign and known failures are held; unrelated ordinary reminder path remains',()=>{
+ const incident={...row,template_id:'TPL-ETJ-FOLLOWUP-20261231-3'},other={...row,template_id:'TPL-ORDINARY-3'};
+ assert.equal(api.isIncidentReminder(incident,original),true);assert.equal(api.isIncidentReminder(other,{...original,bulkTemplateId:'TPL-ETJ-FOLLOWUP-20261231-0'}),true);
+ assert.equal(api.isIncidentReminder(other,original),false);assert.equal(api.knownFailure(original),false);assert.equal(api.knownFailure({...original,transportState:'failed_sender'}),true);
+ assert.equal(api.matchesOriginal(incident,original),true);assert.equal(api.matchesOriginal({...incident,recipient_email:'other@example.invalid'},original),false);
  const worker=src.slice(src.indexOf('async function processOverdueReminders('),src.indexOf('// Avaa saman lomakkeen'));
- assert.doesNotMatch(worker,/createAndSendGraphMessage|maybeCreateSoittoyritysTask|enqueueReminderSeries/);assert.match(worker,/markReminderRow\(r,'blocked'/);assert.match(worker,/row\?\.\[0\]!==r\.id/);
- assert.match(src,/preservedStatus=r\.status==='blocked'\|\|r\.status==='failed'\?'blocked':'pending'/);assert.match(src,/reminder1TemplateId,'blocked'/);assert.match(src,/reminder2TemplateId,'blocked'/);
+ assert.match(worker,/isIncidentReminder\(r,original\)\|\|window.SuppiloMailSafety.knownFailure\(original\)\)\{held\+\+;continue;\}/);
+ assert.match(worker,/await assertBulkSenderAvailable\(token,sender\)/);assert.match(worker,/normalizedEmailAddress\(r.sender_email\)!==sender/);assert.match(worker,/createAndSendGraphMessage/);assert.match(worker,/maybeCreateSoittoyritysTask/);
+ assert.match(src,/if\(reminderIncidentHold\(r\)\)/);assert.match(src,/const initialStatus=incident\?'blocked':'pending'/);
+ assert.match(src,/if\(deadline\|\|window.SuppiloMailSafety.isIncidentTemplate\(x.templateId\)\)/);
 });
