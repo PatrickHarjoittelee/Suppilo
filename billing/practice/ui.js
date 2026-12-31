@@ -105,6 +105,16 @@ async function journal(){
  const rows=j.flatMap(e=>e.proposal_json.lines.map(l=>[e.accounting_date,e.entry_type||'PANKKI',l.account_code,l.debit_cents,l.credit_cents]));
  const day=$('daybook'),ledger=$('ledger'),vat=$('vat');day.replaceChildren();ledger.replaceChildren();vat.replaceChildren();
  const r=await rpc('accounting.cashVatMonthlyReconciliation',{period_id:m}),p=r.packet||r;
+ // Summarize only the approved journal lines, never invoice face values or
+ // simulated bank entries awaiting posting. Credits reduce sales/expenses.
+ const summary=$('monthlySummary');summary.replaceChildren();
+ const expenseCodes=new Set([...Practice.getExpenseAccounts(state).map(a=>a.code),'TEST-LUOTTOTAPPIO']);
+ const salesNet=rows.filter(r=>r[2]==='TEST-3000').reduce((n,r)=>n+r[4]-r[3],0);
+ const expenseNet=rows.filter(r=>expenseCodes.has(r[2])).reduce((n,r)=>n+r[3]-r[4],0);
+ for(const [label,value] of [['Kirjattu myynti (netto)',salesNet],['Kirjatut kulut (netto)',expenseNet],['Myynti − kulut',salesNet-expenseNet],['Kirjattu ALV netto (TEST)',p.net_vat_cents]]){
+  const card=add(summary,'div');add(card,'small',label);add(card,'strong',money(value));
+ }
+
  const unmatched=state.practiceBank.filter(b=>b.booking_date.slice(0,7)<=m&&!tables.CashPurchaseIntakeBank.some(r=>r.external_transaction_id===b.external_transaction_id));
  if(unmatched.length)add(vat,'p','Kohdistamattomia TEST-pankkiveloituksia '+unmatched.length+' · '+money(unmatched.reduce((n,b)=>n+b.amount_cents,0))+' (eivät ole vielä kirjanpidossa).');
  add(vat,'h3','ALV · '+m);add(vat,'p','Kirjattu myynnin ALV '+money(p.output_vat_cents)+' · vähennettävä ALV '+money(p.deductible_input_vat_cents)+' · netto '+money(p.net_vat_cents));add(vat,'p','Tämä on keskeneräinen harjoituslaskelma, ei ilmoitus. '+(p.blocker_count||0)+' tarkistettavaa kohtaa.');
@@ -237,7 +247,7 @@ try{
  $('samples').onclick=()=>job(async()=>{for(const [n,c] of Practice.companies.entries())await app.receive(c.account_id,n===0?10000:18000,'INVOICE');await purchases();tell('Kaksi TEST-esimerkkilaskua saapui vastaanottoon.');});
  $('addExpense').onclick=()=>job(async()=>{const a=await app.addExpense($('newExpenseName').value);$('newExpenseName').value='';await purchases();tell('TEST-kulutili lisätty: '+a.name+' · '+a.code);});
  $('simulateBank').onclick=()=>job(async()=>{await app.simulateBank(cents($('bankAmount')));await purchases();tell('TEST-pankkiveloitus luotu. Valitse hyväksytty tosite ja täsmäytä.');});
- bankControls();if(location.hash==='#bank')activeTab='bank';
+ bankControls();const requested=location.hash.slice(1);if(['sales','buy','journal','bank'].includes(requested))activeTab=requested;
  $('refreshJournal').onclick=()=>job(journal);document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>job(()=>tab(b.dataset.tab)));
  job(async()=>{await refresh();tell('Harjoitusjakso valmis. Aloita ensimmäisestä TEST-laskusta tai ostotositteesta.');});
 }catch(e){document.querySelectorAll('button').forEach(b=>b.disabled=true);tell(e.message);}

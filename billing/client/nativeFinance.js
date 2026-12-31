@@ -33,7 +33,7 @@
     main.innerHTML='<header><h1>Taloushallinto <span class="badge">TEST · ei tuotanto</span></h1><p class="notice">Suppilon sisäinen näkymä. Ainoastaan erillisen TEST-palvelun synteettisiä tietoja. Ei oikeita laskuja, maksuja tai ALV-ilmoituksia.</p></header>'+
       '<div class="nav" role="tablist" aria-label="Taloushallinnon osiot"></div>'+
       '<div class="status" role="status" aria-live="polite"></div>'+
-      '<p><a class="secondary" style="display:inline-block;color:inherit;padding:10px;border:1px solid currentColor;border-radius:8px" href="billing/practice/index.html?v=20261229.6">Vaihda yritykseen: Spara TEST Oy</a></p><p class="notice">TEST-yritys on nollattavissa, ja sillä on kaksi kuvitteellista laskutuskumppania. Tiedot vain tässä selaimessa; ei Google-yhteyttä tai tuotantotietoja.</p>'+
+      '<p><a class="secondary" style="display:inline-block;color:inherit;padding:10px;border:1px solid currentColor;border-radius:8px" href="billing/practice/index.html?v=20270101.1">Vaihda yritykseen: Spara TEST Oy</a></p><p class="notice">TEST-yritys on nollattavissa, ja sillä on kaksi kuvitteellista laskutuskumppania. Tiedot vain tässä selaimessa; ei Google-yhteyttä tai tuotantotietoja.</p>'+
       '<div class="auth"></div><button class="secondary disconnect" hidden>Katkaise TEST-yhteys</button>'+
       '<section class="offline"><h2></h2><p></p><div class="offline-cards"></div><p class="notice">Tuotantokirjanpito ei muutu eikä testitietoja näytetä tuotantolukuina.</p></section>'+
       '<div class="console" hidden></div>';
