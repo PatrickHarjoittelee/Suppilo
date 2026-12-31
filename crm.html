@@ -760,6 +760,7 @@
     .dash-section-title{font-size:10px;color:var(--text2);text-transform:uppercase;letter-spacing:.5px;margin-bottom:10px;font-weight:600;}
 
     .timeline-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}.timeline-toolbar button{background:var(--bg3);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px 10px;cursor:pointer}.timeline-chart{display:flex;align-items:stretch;gap:5px;height:185px;overflow-x:auto;border-bottom:1px solid var(--border)}.timeline-day{flex:1;min-width:30px;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:4px}.timeline-stack{width:75%;max-width:45px;height:145px;display:flex;flex-direction:column-reverse;justify-content:flex-start}.timeline-segment{width:100%;min-height:0}.timeline-label{font-size:10px;color:var(--text2)}.timeline-legend{display:flex;gap:12px;flex-wrap:wrap;margin-top:12px;font-size:11px}.timeline-legend span::before{content:'● ';color:var(--legend-color)}
+    .kp-month{margin-bottom:16px;padding-bottom:12px;border-bottom:1px solid var(--border)}.kp-month-label{font-weight:700;margin-bottom:6px}.kp-bar-row{display:flex;align-items:center;gap:8px;margin-bottom:4px}.kp-bar-label{width:100px;flex-shrink:0;font-size:12px;color:var(--text2)}.kp-bar-track{flex:1;background:var(--bg3);border-radius:4px;height:16px;position:relative;overflow:hidden}.kp-bar{height:100%;border-radius:4px}.kp-bar-value{width:110px;flex-shrink:0;text-align:right;font-size:12px;font-variant-numeric:tabular-nums}
     .activity-kpi-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;margin-bottom:16px;}
     .activity-kpi{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius);padding:12px 14px;min-width:0;}
     .activity-kpi-value{font-size:20px;font-weight:700;color:var(--text);}
@@ -1006,6 +1007,7 @@
   <div class="tab" data-tab="yhteyshenkilot" title="Yhteyshenkilöt" aria-label="Yhteyshenkilöt"><svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-7 8-7s8 3 8 7"/></svg><span class="tab-label">Yhteyshenkilöt</span></div>
   <div class="tab" data-tab="reskontra" title="Reskontra" aria-label="Reskontra"><svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 9h18M8 4v16"/></svg><span class="tab-label">Reskontra</span></div>
   <div class="tab" data-tab="ostoreskontra" title="Ostoreskontra" aria-label="Ostoreskontra"><svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16v4H4z"/><path d="M4 8v12h16V8M9 12h6"/></svg><span class="tab-label">Ostoreskontra</span></div>
+  <div class="tab" data-tab="kirjanpito" title="Kirjanpito" aria-label="Kirjanpito"><svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17l5-5 4 4 7-8"/><path d="M14 8h5v5"/></svg><span class="tab-label">Kirjanpito</span></div>
 </div>
 
 <main>
@@ -1125,6 +1127,10 @@
 
   <div class="tab-content" id="tab-ostoreskontra">
     <div id="ostoreskontra-body"><div class="empty" style="padding:16px">Ladataan…</div></div>
+  </div>
+
+  <div class="tab-content" id="tab-kirjanpito">
+    <div id="kirjanpito-body"><div class="empty" style="padding:16px">Ladataan…</div></div>
   </div>
 </main>
 </div>
@@ -1516,7 +1522,7 @@
 // Nostetaan tätä joka kerta kun crm.html muuttuu — helpottaa sen
 // tarkistamista onko selaimessa uusin versio vai vanha välimuistiin
 // jäänyt kopio. Näkyy kirjautumisruudussa ja Asetuksissa.
-const BUILD_ID = '2026-12-31.1';
+const BUILD_ID = '2026-12-31.2';
 applyDashboardThemeAttr();
 document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('.build-marker-text').forEach(el => el.textContent = 'Versio: '+BUILD_ID);
@@ -6147,6 +6153,7 @@ document.querySelectorAll('.tab').forEach(t=>t.addEventListener('click',()=>{
   if (t.dataset.tab==='yhteyshenkilot') { yhPage=0; applyYhFilters(); }
   if (t.dataset.tab==='reskontra') renderReskontra();
   if (t.dataset.tab==='ostoreskontra') renderOstoreskontra();
+  if (t.dataset.tab==='kirjanpito') renderKirjanpito();
 }));
 document.querySelectorAll('.mtab').forEach(t=>t.addEventListener('click',()=>{
   document.querySelectorAll('.mtab').forEach(x=>x.classList.remove('active'));
@@ -8244,6 +8251,47 @@ async function matchOstoreskontraReceipt(receiptId, expectedReceiptVersion) {
   if (!res.ok) { showToast('Täsmäytys epäonnistui: '+(res.error.message||res.error.code),'error'); return; }
   showToast('Ostokuitti leimattu pankkitapahtuman pariksi ✓','success');
   renderOstoreskontra();
+}
+
+// ── Kirjanpito: kuukausittaiset kuvaajat myynnistä, kuluista ja ALV-
+// saldosta. reports.financialMonthly on mock-vain-metodi (ei osa billing
+// v1 -sopimusta) — ALV-saldo on YKSINKERTAISTETTU ARVIO (myyntilaskujen
+// ALV miinus ostokuittien ALV), EI oikean kassaperusteisen ALV-moottorin
+// laskelma, koska se ei ole CRM:n mock-rajapinnan ulottuvilla (elää
+// yksityisessä omistajan Apps Script -ketjussa, #232). Siksi tämä on
+// nimenomaisesti merkitty UI:ssa arvioksi.
+function kirjanpitoBarRow(label, cents, maxAbsCents, color) {
+  const pct = maxAbsCents > 0 ? Math.min(100, Math.abs(cents) / maxAbsCents * 100) : 0;
+  return `<div class="kp-bar-row">
+    <div class="kp-bar-label">${esc(label)}</div>
+    <div class="kp-bar-track"><div class="kp-bar" style="width:${pct}%;background:${color}"></div></div>
+    <div class="kp-bar-value" style="color:${cents<0?'var(--red)':'inherit'}">${fmtEur(cents/100)}</div>
+  </div>`;
+}
+async function renderKirjanpito() {
+  const el=document.getElementById('kirjanpito-body'); if (!el) return;
+  if (typeof billingClient==='undefined') {
+    el.innerHTML='<div class="empty" style="padding:16px;color:var(--red)">Laskutusmoduuli ei latautunut (billingClient puuttuu).</div>';
+    return;
+  }
+  el.innerHTML='<div class="empty" style="padding:16px">Ladataan kirjanpidon kuvaajia…</div>';
+  const res=await billingClient.call('reports.financialMonthly',{});
+  if (!res.ok) { el.innerHTML=`<div class="empty" style="padding:16px;color:var(--red)">Yhteenvedon haku epäonnistui (${esc(res.error.code)}): ${esc(res.error.message||'')}</div>`; return; }
+  const items=res.data.items;
+  const note=`<div style="font-size:11px;color:var(--text2);margin-bottom:12px">Myynti ja kulut perustuvat laskutettuihin laskuihin ja saapuneisiin ostokuitteihin. ALV-saldo on <b>yksinkertaistettu arvio</b> (myyntilaskujen ALV miinus ostokuittien ALV) — ei virallinen ALV-ilmoitus eikä korvaa kirjanpidon ALV-laskentaa.</div>`;
+  if (!items.length) {
+    el.innerHTML=`<div class="cs-title">Kirjanpito</div>${note}<div class="empty" style="padding:16px">Ei vielä laskuja tai ostokuitteja, joista laskea kuukausittaisia summia.</div>`;
+    return;
+  }
+  const maxAbs=Math.max(1, ...items.flatMap(m=>[Math.abs(m.sales_net_cents), Math.abs(m.expenses_cents), Math.abs(m.vat_balance_cents)]));
+  const monthLabel=m=>new Date(m+'-01T12:00:00Z').toLocaleDateString('fi-FI',{month:'long',year:'numeric'});
+  const months=items.slice().reverse().map(m=>`<div class="kp-month">
+      <div class="kp-month-label">${esc(monthLabel(m.month))}</div>
+      ${kirjanpitoBarRow('Myynti (netto)', m.sales_net_cents, maxAbs, 'var(--green)')}
+      ${kirjanpitoBarRow('Kulut', m.expenses_cents, maxAbs, 'var(--orange)')}
+      ${kirjanpitoBarRow('ALV-saldo (arvio)', m.vat_balance_cents, maxAbs, 'var(--blue)')}
+    </div>`).join('');
+  el.innerHTML=`<div class="cs-title">Kirjanpito</div>${note}${months}`;
 }
 
 // ── Laskutus: tuoterekisteri/hinnasto (#205 osa 2) ──────────────────────────
