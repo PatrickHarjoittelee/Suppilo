@@ -170,3 +170,30 @@ test('canonical synthetic CSV preview validates exact format, duplicates, bookin
  await a.saveStatement(meta,rows);
  assert.equal((await a.statementStatus(meta.month)).saved.rows[0].external_transaction_id,'SYNTHETIC-ONE');
 });
+
+test('expanded TEST cost labels keep original accounts and exclude special tax/financing categories',async()=>{
+ const {P,a}=fixture(),state=await a.read(),accounts=P.getExpenseAccounts(state);
+ assert.equal(new Set(accounts.map(x=>x.code)).size,accounts.length);
+ for(const label of ['Alihankinta','ATK-laitteiden pienhankinnat','Ajoneuvokulut','Hallintopalvelut','Tutkimus- ja kehityskulut','Puhelin- ja tietoliikennekulut','Varastovuokrat'])assert.ok(accounts.some(x=>x.name===label),label);
+ assert.ok(P.reviewLabels.some(x=>x.includes('lain')));
+ assert.ok(!accounts.some(x=>/Laina|Ennakkovero|Ennakonpidätysvelka|Edustuskulut/.test(x.name)));
+ let p=state.tables.Settings.find(x=>x.key==='accounting_cash_policy_v1').value_json;
+ assert.ok(accounts.every(a=>p.journal_chart_accounts.some(c=>c.code===a.code&&c.active)));
+});
+
+test('missing TEST receipt is created from exact saved negative event once and never accepted or booked automatically',async()=>{
+ const {P,a}=fixture(); await a.setDate('2027-01-31');
+ const meta={month:'2027-01',end:'2027-01-31',opening_cents:10000,closing_cents:0};
+ const row={external_transaction_id:'SYNTHETIC-DEMO-MISSING',booking_date:'2027-01-20',value_date:'2027-01-20',amount_cents:-10000,reference:'',description:'TEST-palvelu'};
+ await assert.rejects(a.receiveStatementReceipt(meta.month,row.external_transaction_id,P.account,0),/Tallenna/);
+ await a.saveStatement(meta,[row]);await a.setDate('2027-02-01');
+ const r=await a.receiveStatementReceipt(meta.month,row.external_transaction_id,P.account,0);
+ assert.equal(r.intake.document_date,'2027-01-20');assert.equal(r.intake.source_json.gross_cents,10000);assert.equal(r.intake.review_status,'READY_FOR_AP_TEST');
+ const retry=await a.receiveStatementReceipt(meta.month,row.external_transaction_id,P.account,0);
+ assert.equal(retry.intake.intake_id,r.intake.intake_id);assert.equal(retry.duplicate,true);
+ await assert.rejects(a.receiveStatementReceipt(meta.month,row.external_transaction_id,P.companies[1].account_id,0),/erilainen/);
+ let state=await a.read();assert.equal(state.tables.CashPurchaseIntake.length,1);assert.equal(state.tables.CashVatPurchases.length,0);assert.equal(state.tables.CashVatPurchaseEntries.length,0);
+ const accepted=await a.accept(r.intake.intake_id,'TEST-KULU-HALLINTO');await a.matchStatement(meta.month,row.external_transaction_id,{intake_id:r.intake.intake_id});
+ state=await a.read();assert.equal(state.tables.CashVatPurchaseEvents.length,1);assert.equal(state.tables.CashVatPurchaseEntries.length,0);assert.equal(P.selectedExpense(state,accepted.purchase.purchase_id),'TEST-KULU-HALLINTO');
+ await assert.rejects(a.receiveStatementReceipt(meta.month,row.external_transaction_id,P.account,0),/ei kelpaa/);
+});
