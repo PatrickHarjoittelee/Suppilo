@@ -38,6 +38,29 @@ const server=http.createServer((req,res)=>{
    await page.getByRole('button',{name:'Asetukset',exact:true}).click();
    assert.equal(await page.locator('[data-settings-section="finance"]').isVisible(),true);
    assert.equal(await page.locator('[data-settings-section="sales"]').isVisible(),false);
+   await page.locator('#finance-provider-invoices').selectOption('gmail');
+   assert.equal(await page.locator('#finance-target-invoices').isDisabled(),true);
+   assert.equal(await page.locator('#finance-target-receipts').isDisabled(),true);
+   await page.locator('#finance-provider-archive').selectOption('sharepoint');
+   assert.equal(await page.locator('#finance-target-archive').isDisabled(),true);
+   assert.equal(await page.locator('#finance-resource-picker input').count(),0);
+   assert.match(await page.locator('#finance-resource-picker').innerText(),/Ei varmennettua palveluyhteyttä/);
+   const fixtureResult=await page.evaluate(()=>{
+     const now=Date.now(),stamp=new Date(now-1000).toISOString();
+     const entry={id:'SYNTHETIC-1',label:'Test mailbox',provider:'exchange',purpose:'invoices',kind:'mailbox',access:'READ_ONLY',verified:true,synthetic:true,verifiedAt:stamp};
+     const all=[entry,{...entry,id:'NO-ACCESS',verified:false},{...entry,id:'STALE',verifiedAt:new Date(now-86400000).toISOString()},{...entry,id:'WRONG',kind:'folder'},
+       {...entry,id:'DUP'},{...entry,id:'DUP'},{...entry,id:'RECEIPT',purpose:'receipts'},{...entry,id:'ARCHIVE',label:'Synthetic archive',purpose:'archive',kind:'folder',provider:'drive',access:'ARCHIVE_SCOPED'}];
+     const catalog={environment:'TEST',synthetic:true,resources:all};
+     const valid=suppiloFinanceResources.validateCatalog(catalog,now).map(x=>x.id);
+     const detached=document.createElement('div');suppiloFinanceResources.mount(detached,{catalog});
+     const ids=key=>Array.from(detached.querySelector('#finance-target-'+key).options).map(o=>o.value);
+     return {valid,production:suppiloFinanceResources.validateCatalog({...catalog,environment:'PROD'},now),invoices:ids('invoices'),receipts:ids('receipts'),archive:ids('archive')};
+   });
+   assert.deepEqual(fixtureResult.valid,['SYNTHETIC-1','RECEIPT','ARCHIVE']);
+   assert.deepEqual(fixtureResult.production,[]);
+   assert.deepEqual(fixtureResult.invoices,['','SYNTHETIC-1']);
+   assert.deepEqual(fixtureResult.receipts,['','RECEIPT']);
+   assert.deepEqual(fixtureResult.archive,['','ARCHIVE']);
    await page.getByRole('button',{name:'Yleiset asetukset'}).click();
    assert.equal(await page.locator('#set-nimi').isVisible(),true);
    assert.equal(await page.locator('#set-billing-prod-url').isVisible(),false);
