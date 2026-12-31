@@ -1537,7 +1537,7 @@
 // Nostetaan tätä joka kerta kun crm.html muuttuu — helpottaa sen
 // tarkistamista onko selaimessa uusin versio vai vanha välimuistiin
 // jäänyt kopio. Näkyy kirjautumisruudussa ja Asetuksissa.
-const BUILD_ID = '2027-01-01.1';
+const BUILD_ID = '2027-01-01.2';
 applyDashboardThemeAttr();
 document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('.build-marker-text').forEach(el => el.textContent = 'Versio: '+BUILD_ID);
@@ -8521,13 +8521,13 @@ function renderOstoreskontra() {
   const el=document.getElementById('ostoreskontra-body'); if (!el) return;
   el.innerHTML=`<div class="cs-title">Kuittien kohdistus</div>
     <div class="finance-settings-note" role="status"><b>Tuotantoyhteys odottaa käyttöönottoa.</b><br>Oikeiden kuittien ja pankkitapahtumien haku ei ole vielä käytössä. Tässä ei näytetä testitietoja eikä oleteta, että tositteita ei ole.</div>
-    <div class="info-block"><div class="info-label">Spara TEST Oy · kuvitteelliset tapahtumat</div><div style="padding:8px 0">Harjoittele kuittien vastaanottoa, tiliöintiä ja maksun kohdistamista pankkitapahtumaan.</div><a class="btn btn-primary btn-sm" href="billing/practice/index.html?v=20270101.1#buy">Avaa TEST-kuittien kohdistus</a> <a class="btn btn-ghost btn-sm" href="billing/practice/index.html?v=20270101.1#bank">Avaa TEST-tiliotteet</a></div>`;
+    <div class="info-block"><div class="info-label">Spara TEST Oy · kuvitteelliset tapahtumat</div><div style="padding:8px 0">Harjoittele kuittien vastaanottoa, tiliöintiä ja maksun kohdistamista pankkitapahtumaan.</div><a class="btn btn-primary btn-sm" href="billing/practice/index.html?v=20270101.2#buy">Avaa TEST-kuittien kohdistus</a> <a class="btn btn-ghost btn-sm" href="billing/practice/index.html?v=20270101.2#bank">Avaa TEST-tiliotteet</a></div>`;
 }
 function renderKirjanpito() {
   const el=document.getElementById('kirjanpito-body'); if (!el) return;
   el.innerHTML=`<div class="cs-title">Kuukausiyhteenveto</div>
     <div class="finance-settings-note" role="status"><b>Tuotantoyhteys odottaa käyttöönottoa.</b><br>Oikeaa kirjanpidon yhteenvetoa ei vielä voida hakea. Kuukausisummat edellyttävät vahvistettuja tositteita ja täsmäytettyjä kirjauksia.</div>
-    <div class="info-block"><div class="info-label">Spara TEST Oy · kuvitteellinen kirjanpito</div><div style="padding:8px 0">Tarkastele harjoituskuukauden hyväksyttyjä myynti- ja kulukirjauksia, ALV-laskelmaa, päiväkirjaa ja pääkirjaa.</div><a class="btn btn-primary btn-sm" href="billing/practice/index.html?v=20270101.1#journal">Avaa TEST-kuukausiyhteenveto</a></div>`;
+    <div class="info-block"><div class="info-label">Spara TEST Oy · kuvitteellinen kirjanpito</div><div style="padding:8px 0">Tarkastele harjoituskuukauden hyväksyttyjä myynti- ja kulukirjauksia, ALV-laskelmaa, päiväkirjaa ja pääkirjaa.</div><a class="btn btn-primary btn-sm" href="billing/practice/index.html?v=20270101.2#journal">Avaa TEST-kuukausiyhteenveto</a></div>`;
 }
 
 // ── Laskutus: tuoterekisteri/hinnasto (#205 osa 2) ──────────────────────────
@@ -12589,7 +12589,7 @@ async function saveGlobalTask() {
         <p style="font-size:12px;color:var(--text2);line-height:1.55">Valitse ostolaskuille ja kuiteille omat varmennetut sähköpostilaatikot. Erillinen arkistokansio säilyttää alkuperäiset tositteet; Exchange ei ole tositearkisto.</p>
         <div id="finance-resource-picker"><p class="finance-settings-note">Ei varmennettua palveluyhteyttä. Vastaanotto ei ole käytössä.</p></div>
         <div class="cs-title">Tilikartta ja laskutuksen asetukset</div>
-        <div class="finance-settings-note"><b>TEST-yritys</b><br>Harjoitteluyrityksen omia ostotilejä ja laskutusta voi muokata erillisessä TEST-näkymässä. Tuotantotilikartan, ALV-asetusten, laskunumerosarjan ja pankkiyhteyksien muutokset edellyttävät vahvistettua tuotantokäyttöönottoa. Aiemmin kirjattuja tositteita ei muuteta tässä näkymässä.<br><br><a class="btn btn-ghost btn-sm" href="billing/practice/index.html?v=20270101.1">Avaa Spara TEST Oy</a></div>
+        <div class="finance-settings-note"><b>TEST-yritys</b><br>Harjoitteluyrityksen omia ostotilejä ja laskutusta voi muokata erillisessä TEST-näkymässä. Tuotantotilikartan, ALV-asetusten, laskunumerosarjan ja pankkiyhteyksien muutokset edellyttävät vahvistettua tuotantokäyttöönottoa. Aiemmin kirjattuja tositteita ei muuteta tässä näkymässä.<br><br><a class="btn btn-ghost btn-sm" href="billing/practice/index.html?v=20270101.2">Avaa Spara TEST Oy</a></div>
       <div class="section-divider"></div>
       <div class="cs-title">Tuotantolaskutus</div>
       <div style="font-size:11px;color:var(--text2);line-height:1.5;margin-bottom:8px">
@@ -13245,7 +13245,7 @@ async function saveGlobalTask() {
 <script src="billing/client/billingGatewayConfig.js?v=2026-12-29.1"></script>
 <script src="billing/client/billingGatewayTransport.js?v=2026-12-29.1"></script>
 <script src="billing/client/nativeFinanceConsole.generated.js?v=2026-12-29.1"></script>
-<script src="billing/client/nativeFinance.js?v=2027-01-01.1"></script>
+<script src="billing/client/nativeFinance.js?v=2027-01-01.2"></script>
 <script src="billing/client/financeResources.js?v=2026-12-31.9"></script>
 
 </body>

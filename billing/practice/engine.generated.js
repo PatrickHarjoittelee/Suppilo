@@ -2482,8 +2482,41 @@ const expenseAccounts=[
  {code:'TEST-KULU-MATKA',name:'Matkakulut'},
  {code:'TEST-KULU-INFRA',name:'Infrakulut'},
  {code:'TEST-KULU-PALAVERI',name:'Palaverikulut'},
- {code:'TEST-KULU-MARKKINOINTI',name:'Markkinointikulut'}
+ {code:'TEST-KULU-MARKKINOINTI',name:'Markkinointikulut'},
+ {code:'TEST-KULU-ALIHANKINTA',name:'Alihankinta'},
+ {code:'TEST-KULU-ATK-PIEN',name:'ATK-laitteiden pienhankinnat'},
+ {code:'TEST-KULU-TUOTANTO-OHJELMISTO',name:'Ohjelmistot tuotannossa'},
+ {code:'TEST-KULU-AJONEUVO',name:'Ajoneuvokulut'},
+ {code:'TEST-KULU-AJONEUVOLEASING',name:'Ajoneuvoleasing'},
+ {code:'TEST-KULU-AJONEUVOVERO',name:'Ajoneuvovero'},
+ {code:'TEST-KULU-AUTOHUOLTO',name:'Autohuolto, korjaus ja hinaus'},
+ {code:'TEST-KULU-AUTOPAIKKA',name:'Autotalli- ja autopaikkavuokrat'},
+ {code:'TEST-KULU-POLTTOAINE',name:'Polttoaine- ja sähköauton latauskulut'},
+ {code:'TEST-KULU-TAKSI',name:'Taksi- ja kuljetuskulut'},
+ {code:'TEST-KULU-VALITYS',name:'Välityskulut'},
+ {code:'TEST-KULU-KATSASTUS',name:'Katsastukset'},
+ {code:'TEST-KULU-HALLINTO',name:'Hallintopalvelut'},
+ {code:'TEST-KULU-KOULUTUS',name:'Henkilökunnan koulutus'},
+ {code:'TEST-KULU-HUOLTO',name:'Huollot, korjaukset ja asennukset'},
+ {code:'TEST-KULU-KALUSTO',name:'Kone- ja kalustokulut'},
+ {code:'TEST-KULU-KORKO',name:'Korkokulut'},
+ {code:'TEST-KULU-KASITTELY',name:'Käsittelykulut ja palvelumaksut'},
+ {code:'TEST-KULU-KAYTTOVUOKRA',name:'Käyttövuokrat'},
+ {code:'TEST-KULU-LUPA',name:'Lupamaksut'},
+ {code:'TEST-KULU-NEUVOTTELU',name:'Neuvottelukulut'},
+ {code:'TEST-KULU-PIENHANKINTA',name:'Pienhankinnat'},
+ {code:'TEST-KULU-PUHELIN',name:'Puhelin- ja tietoliikennekulut'},
+ {code:'TEST-KULU-PESULA',name:'Pesulapalvelut'},
+ {code:'TEST-KULU-TUTKIMUS',name:'Tutkimus- ja kehityskulut'},
+ {code:'TEST-KULU-TYOVAATE',name:'Työvaatteet ja suojavälineet'},
+ {code:'TEST-KULU-VAKUUTUS',name:'Vakuutukset'},
+ {code:'TEST-KULU-VARASTO',name:'Varastovuokrat'},
+ {code:'TEST-KULU-MUUT',name:'Muut liikekulut'}
 ];
+// These are review labels, not expense accounts. Never turn tax, financing,
+ // payroll or potentially restricted-deduction items into ordinary FULL-VAT
+ // purchase postings simply because a bank transaction matches an amount.
+const reviewLabels=['ALV ja verosuoritukset','Ennakkovero','Ennakonpidätysvelka','Laina, pääomalaina ja lainanlyhennys','Velan takaisinmaksu','Hyvitys / palautus','Myyntiraportti','Liittymismaksu / mahdollinen käyttöomaisuus','Edustuskulut','Henkilökunnan virkistys','Palkkiot ja palkat','TyEL-, YEL- ja työttömyysvakuutusmaksut','Työtapaturma- ja ryhmähenkivakuutus','Työterveyshuolto','Lahjoitukset','Ulosottokulut'];
 const getExpenseAccounts=state=>[...expenseAccounts,...(state?.practiceExpenseAccounts||[])];
 const expenseName=(code,state)=>getExpenseAccounts(state).find(a=>a.code===code)?.name||code;
 const cashPolicy=x=>x.tables.Settings.find(r=>r.key==='accounting_cash_policy_v1').value_json;
@@ -2561,19 +2594,26 @@ function create(storage,uuid,locks){
  const rpc=(method,params={})=>serial(()=>perform(method,params));
  // Simulate an incoming original document from a fixed fictional counterparty.
  // The canonical intake engine persists its identity, evidence hash and review state.
- function receive(account_id,net,kind='INVOICE',rate=2550){
-  return serial(()=>{
+ function receiveState(x,account_id,net,kind,rate,day,statementRef=null){
    const c=company(account_id);if(!c)throw Error('Vain harjoitustoimittaja.');
    if(!Number.isSafeInteger(net)||net<2||net>700000000||!['INVOICE','RECEIPT'].includes(kind))throw Error('Virheellinen TEST-tositesumma tai laji.');
-   const x=read(),day=x.date;if(!BillingCashVat_.practiceTaxCode(cashPolicy(x),rate))throw Error('Valitse harjoituksen ALV-kanta.');const vat=Math.floor((net*rate+5000)/10000);
+   if(!BillingCashVat_.practiceTaxCode(cashPolicy(x),rate))throw Error('Valitse harjoituksen ALV-kanta.');
+   const vat=Math.floor((net*rate+5000)/10000);
    if(rate>0&&vat===0)throw Error('Anna suurempi harjoitussumma.');
    const count=x.tables.CashPurchaseIntake.filter(i=>i.supplier_legal_key===c.supplier_key).length;
-   const ref=c.supplier_key+'-'+String(count+1).padStart(4,'0'),evidence_id=ref+'-ORIGINAL';
+   const ref=statementRef??(c.supplier_key+'-'+String(count+1).padStart(4,'0')),evidence_id=ref+'-ORIGINAL';
    const source={supplier_legal_key:c.supplier_key,supplier_country:'FI',supplier_identity_verified:true,document_number:ref,document_kind:kind,document_date:day,performance_date:day,currency:'EUR',gross_cents:net+vat,supplier_vat_cents:vat,reverse_charge:false,deduction:'FULL',ordinary:true,tax_lines:[{gross_cents:net+vat,supplier_vat_cents:vat,vat_bps:rate}]};
    const evidence_sha256=hash(BillingCore_.canonical({source,sender:c.buyer,recipient:seller}));
+   if(statementRef){
+    const old=x.tables.CashPurchaseIntake.find(i=>i.document_number===statementRef);
+    if(old){
+     if(BillingCore_.canonical(old.source_json)!==BillingCore_.canonical(source))throw Error('Tapahtumalle on jo luotu erilainen TEST-tosite. Tarkista saapuneet tositteet.');
+     return {intake:clone(old),duplicate:true};
+    }
+   }
    return perform('accounting.recordPurchaseIntake',{source,evidence:{channel:'ORIGINAL',evidence_id,evidence_sha256},confirm_review:true,review_reason:'Synteettinen vastaanottosimulaatio; ei oikea liite'},x);
-  });
  }
+ function receive(account_id,net,kind='INVOICE',rate=2550){return serial(()=>{const x=read();return receiveState(x,account_id,net,kind,rate,x.date);});}
  function accept(intake_id,expense='TEST-OSTOKULU'){
   return serial(()=>{
    const x=read(),r=perform('accounting.purchaseIntakeGet',{intake_id},x),i=r.intake;
@@ -2671,6 +2711,20 @@ function create(storage,uuid,locks){
   if(p.locked&&BillingCore_.canonical(old)!==BillingCore_.canonical(data))throw Error('Tiliote on lukittu kohdistusten tai myöhempien kuukausien vuoksi. Käytä erillistä oikaisua.');
   x.practiceStatements=x.practiceStatements.filter(s=>s.month!==meta.month);x.practiceStatements.push(data);save(x);return p;
  });}
+ // Creating a missing practice receipt does not accept, match or post it.
+ // The booking date and gross amount are fixed by the saved synthetic source.
+ function receiveStatementReceipt(month,transaction_id,account_id,rate){
+  return serial(()=>{const x=read(),s=x.practiceStatements.find(v=>v.month===month);
+   if(!s)throw Error('Tallenna TEST-tiliote ensin.');
+   const p=statementPreview(x,s,s.rows),r=p.transactions.find(v=>v.external_transaction_id===transaction_id);
+   if(!p.reviewReady||!r||r.status!=='NEW_REVIEW'||r.amount_cents>=0||r.reversal_indicator||r.booking_date!==r.value_date||r.reference&&!/^SYNTHETIC-[A-Za-z0-9._:-]+$/.test(r.reference))throw Error('Tapahtuma ei kelpaa TEST-kuitin luontiin.');
+   if(!Number.isInteger(rate)||!BillingCashVat_.practiceTaxCode(cashPolicy(x),rate))throw Error('Valitse harjoituksen ALV-kanta.');
+   const gross=-r.amount_cents,net=Math.round(gross*10000/(10000+rate));
+   if(net+Math.floor((net*rate+5000)/10000)!==gross)throw Error('Summaa ei voi jakaa valitulla ALV-kannalla sentilleen. Tarkista tosite.');
+   const ref='SYNTHETIC-RECEIPT-'+hash(transaction_id.toUpperCase()).slice(0,32).toUpperCase();
+   return receiveState(x,account_id,net,'RECEIPT',rate,r.booking_date,ref);
+  });
+ }
  function matchStatement(month,transaction_id,{intake_id,invoice_id}={}){
   return serial(()=>{const x=read(),s=x.practiceStatements.find(v=>v.month===month);if(!s)throw Error('Tallenna TEST-tiliote ensin.');
    const p=statementPreview(x,s,s.rows),r=p.transactions.find(v=>v.external_transaction_id===transaction_id);
@@ -2693,9 +2747,9 @@ function create(storage,uuid,locks){
    throw Error('Valitse tapahtuman suuntaa vastaava TEST-tosite.');
   });
  }
- return {rpc,receive,accept,chooseExpense,addExpense,simulateBank,matchBank,statementStatus,previewStatement,importStatement,saveStatement,matchStatement,read:()=>serial(()=>clone(read())),setDate:d=>serial(()=>{if(!validDate(d))throw Error('Valitse päivä vuodelta 2027.');const x=read();if(d<x.date)throw Error('Harjoituspäivää ei siirretä taaksepäin; nollaa jakso tarvittaessa.');x.date=d;save(x);}),reset:()=>serial(()=>{storage.removeItem(KEY);})};
+ return {rpc,receive,receiveStatementReceipt,accept,chooseExpense,addExpense,simulateBank,matchBank,statementStatus,previewStatement,importStatement,saveStatement,matchStatement,read:()=>serial(()=>clone(read())),setDate:d=>serial(()=>{if(!validDate(d))throw Error('Valitse päivä vuodelta 2027.');const x=read();if(d<x.date)throw Error('Harjoituspäivää ei siirretä taaksepäin; nollaa jakso tarvittaessa.');x.date=d;save(x);}),reset:()=>serial(()=>{storage.removeItem(KEY);})};
 }
-return {create,key:KEY,account:ACCOUNT,bank:BANK,buyer:clone(buyer),seller:clone(seller),companies:clone(companies),supplierName,expenseAccounts:clone(expenseAccounts),getExpenseAccounts,expenseName,selectedExpense,hash};
+return {create,key:KEY,account:ACCOUNT,bank:BANK,buyer:clone(buyer),seller:clone(seller),companies:clone(companies),supplierName,expenseAccounts:clone(expenseAccounts),reviewLabels:clone(reviewLabels),getExpenseAccounts,expenseName,selectedExpense,hash};
 })();
 
 ;globalThis.Practice=Practice;

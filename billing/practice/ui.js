@@ -10,9 +10,17 @@ function cents(input){const s=input.value.trim().replace(',','.');if(!/^\d{1,7}(
 function amountBox(parent,value){const input=add(parent,'input');input.inputMode='decimal';input.value=(value/100).toFixed(2);input.setAttribute('aria-label','Maksun euromäärä');return input;}
 const vatLabel=v=>String(v/100).replace('.',',')+' %';
 function expenseSelect(parent,id,state,value='TEST-OSTOKULU'){
- const label=add(parent,'label','Kulutili (TEST-tilikartta)'),select=add(label,'select');select.id=id;
- for(const a of Practice.getExpenseAccounts(state)){const o=add(select,'option',a.name+' · '+a.code);o.value=a.code;}
- select.value=value;return select;
+ const label=add(parent,'label','Kulutili (TEST-tilikartta)'),search=add(label,'input');search.type='search';search.placeholder='Etsi kulutiliä';search.setAttribute('aria-label','Etsi kulutiliä');
+ const select=add(label,'select');select.id=id;
+ const accounts=Practice.getExpenseAccounts(state);
+ function options(q='',preserve=value){
+  select.replaceChildren();const match=accounts.filter(a=>(a.name+' '+a.code).toLocaleLowerCase('fi-FI').includes(q.toLocaleLowerCase('fi-FI')));
+  if(!match.some(a=>a.code===preserve)){const blank=add(select,'option','Valitse kulutili');blank.value='';}
+  for(const a of match){const o=add(select,'option',a.name+' · '+a.code);o.value=a.code;}
+  select.value=match.some(a=>a.code===preserve)?preserve:'';
+ }
+ options();search.oninput=()=>options(search.value.trim(),select.value);
+ return select;
 }
 function purchaseTotals(){try{const net=cents($('purchaseAmount')),vat=Math.floor((net*Number($('purchaseVat').value)+5000)/10000);$('purchaseTotals').textContent='Veroton '+money(net)+' · ALV '+money(vat)+' · yhteensä '+money(net+vat);}catch(_){$('purchaseTotals').textContent='Anna veroton hinta.';}}
 const partnerOptions=(select)=>{for(const c of Practice.companies){const o=add(select,'option',c.buyer.name);o.value=c.account_id;}};
@@ -49,7 +57,9 @@ async function saleDetail(){
  const j=await rpc('accounting.cashVatTestJournal',{invoice_id:i.invoice_id,as_of:day});add(p,'p','Kirjattu veroton myynti '+money(j.net_sales_cents)+' · odottava myynnin ALV '+money(j.deferred_output_vat_cents)+' · ilmoituskelpoinen myynnin ALV (laskennallinen TEST) '+money(j.output_vat_cents));
 }
 async function purchases(){
- const state=await app.read(),{tables}=state,list=$('purchaseList'),inbox=$('incomingList'),bank=$('bankList');list.replaceChildren();inbox.replaceChildren();bank.replaceChildren();const chart=$('expenseChartList');chart.replaceChildren();table(chart,['Kulutili','TEST-tunnus'],Practice.getExpenseAccounts(state).map(a=>[a.name,a.code]));
+ const state=await app.read(),{tables}=state,list=$('purchaseList'),inbox=$('incomingList'),bank=$('bankList');list.replaceChildren();inbox.replaceChildren();bank.replaceChildren();const chart=$('expenseChartList');chart.replaceChildren();const chartSearch=add(chart,'input');chartSearch.type='search';chartSearch.placeholder='Etsi nimikettä';chartSearch.setAttribute('aria-label','Etsi tilikartan nimikettä');
+ const chartTable=add(chart,'div');function drawChart(){chartTable.replaceChildren();const q=chartSearch.value.toLocaleLowerCase('fi-FI');table(chartTable,['Kulutili','TEST-tunnus'],Practice.getExpenseAccounts(state).filter(a=>(a.name+' '+a.code).toLocaleLowerCase('fi-FI').includes(q)).map(a=>[a.name,a.code]));}
+ chartSearch.oninput=drawChart;drawChart();const special=add(chart,'details');add(special,'summary','Erilliskäsittelyn nimikkeet (ei tavallisia ostokuluja)');add(special,'p','Verot, rahoitus, palkat ja mahdolliset vähennysrajoitukset tarvitsevat erillisen tiliöinnin. Niitä ei käsitellä tämän harjoituksen automaattisina kulutileinä.');const listSpecial=add(special,'ul');for(const name of Practice.reviewLabels)add(listSpecial,'li',name);
  if(!tables.CashPurchaseIntake.length)add(inbox,'p','Ei vielä saapuneita TEST-ostotositteita.');
  for(const i of tables.CashPurchaseIntake.slice().reverse()){
   const x=add(inbox,'div');x.className='box';const z=i.source_json;
@@ -125,7 +135,7 @@ async function journal(){
 }
 // The statement editor is intentionally isolated from real CRM data. Only a
 // saved and reconciled synthetic statement can be explicitly linked.
-let bankRows=[],bankState=null,bankDirty=false,bankVerified=null,bankSavedMonth=null;
+let bankRows=[],bankState=null,bankDirty=false,bankVerified=null,bankSavedMonth=null,bankMode='editor',bankShowMonths=true,bankDetailId=null,bankFilter='all';
 const decimal=c=>(c/100).toFixed(2).replace('.',',');
 function signedCents(s,allowEmpty=false){
  const v=String(s).trim().replace(',','.');
@@ -185,33 +195,146 @@ function statementMessage(p,saved){
  message+=saved?' TEST-tiliote tallennettu tähän selaimeen.':' Vain esikatselu. Tallenna TEST-tiliote ennen kohdistusta.';
  $('statementStatus').textContent=message;
 }
-async function bankReview(saved){
- const box=$('statementReview');box.replaceChildren();if(!saved||!bankVerified?.reviewReady){add(box,'p','Tallenna saldoltaan täsmäävä TEST-tiliote ennen kohdistamista.');return;}
- const state=await app.read(),t=state.tables;add(box,'p','Kohdistaminen luo vain TEST-maksutositteen. Hyväksy varsinainen kirjanpitokirjaus erikseen.');
- for(const r of bankVerified.transactions){
-  const item=add(box,'div');item.className='box';const desc=bankRows.find(x=>x.id===r.external_transaction_id)?.description||r.reference||'TEST-tapahtuma';add(item,'b',r.booking_date+' · '+desc+' · '+money(r.amount_cents));
-  if(r.status==='EXACT_DUPLICATE'){add(item,'p','Jo tunnistettu TEST-lähde'+(r.review_reasons.includes('EXISTING_SOURCE_POSTING_REVIEW')?' · kirjaus tarkistettava.':'.'));continue;}
-  if(r.reversal_indicator||r.value_date!==r.booking_date||r.status==='CONFLICT'){add(item,'p','Vaatii erilliskäsittelyn, ei automaattista kohdistusta.');continue;}
-  const candidates=r.amount_cents<0?t.CashPurchaseIntake.filter(i=>i.review_status==='LINKED_AP_TEST').filter(i=>{
-   const purchase=t.CashVatPurchases.find(p=>p.purchase_id===i.purchase_id);
-   if(!purchase||purchase.performance_date>r.booking_date)return false;
-   const paid=t.CashVatPurchaseEvents.filter(e=>e.purchase_id===purchase.purchase_id&&e.event_type==='PAYMENT').reduce((a,e)=>a+e.gross_cents,0),open=purchase.gross_cents-paid;
-   return -r.amount_cents<=open&&(i.document_kind!=='RECEIPT'||-r.amount_cents===open)&&(!r.reference||/^SYNTHETIC-/.test(r.reference));
-  }).map(i=>({id:i.intake_id,label:Practice.supplierName(i.supplier_legal_key)+' · '+i.document_number})):
-   t.Invoices.filter(i=>i.state==='ISSUED'&&i.kind==='INVOICE'&&i.issue_date<=r.booking_date&&i.reference&&i.reference===String(r.reference||'').replace(/\s/g,'')).filter(i=>{
-    const credits=t.CreditNotes.filter(c=>c.original_invoice_id===i.invoice_id).map(c=>t.Invoices.find(v=>v.invoice_id===c.credit_invoice_id)).filter(c=>c?.state==='ISSUED').reduce((n,c)=>n+c.gross_cents,0),paid=t.PaymentAllocations.filter(a=>a.invoice_id===i.invoice_id).reduce((n,a)=>n+a.amount_cents,0);
-    return i.gross_cents+credits-paid>=r.amount_cents;
-   }).map(i=>({id:i.invoice_id,label:i.invoice_number+' · '+i.buyer_snapshot_json?.name}));
-  if(!candidates.length){add(item,'p','Kohdistamatta · ei sopivaa hyväksyttyä TEST-tositetta.');continue;}
-  const lab=add(item,'label',r.amount_cents<0?'Valitse hyväksytty ostotosite':'Valitse viitteeltään vastaava myyntilasku'),sel=add(lab,'select');const none=add(sel,'option','Valitse TEST-tosite');none.value='';
-  for(const c of candidates){const o=add(sel,'option',c.label);o.value=c.id;}
-  action(item,'Kohdista TEST-tapahtuma',async()=>{if(!sel.value)throw Error('Valitse kohdistettava TEST-tosite.');if(!confirm('Kohdistetaanko tapahtuma TEST-tositteeseen? Kirjanpitokirjaus hyväksytään erikseen.'))return;await app.matchStatement(bankSavedMonth,r.external_transaction_id,r.amount_cents<0?{intake_id:sel.value}:{invoice_id:sel.value});await loadBank(bankSavedMonth);tell('TEST-tapahtuma kohdistettu. Hyväksy kirjaus erikseen.');});
+const displayDate=d=>new Date(d+'T12:00:00Z').toLocaleDateString('fi-FI');
+const displayMonth=m=>{const label=new Date(m+'-01T12:00:00Z').toLocaleDateString('fi-FI',{month:'long',year:'numeric'});return label[0].toLocaleUpperCase('fi-FI')+label.slice(1);};
+const eqId=(a,b)=>a===b;
+function statementItems(state,statement,preview){
+ const t=state.tables;
+ return preview.transactions.map(r=>{
+  const origin=statement.rows.find(v=>eqId(v.external_transaction_id,r.external_transaction_id));
+  const desc=origin?.description||r.reference||'TEST-tapahtuma';
+  const base={r,desc,candidates:[],pending:[],linked:null};
+  if(!preview.reviewReady||r.reversal_indicator||r.value_date!==r.booking_date||r.status==='CONFLICT')
+   return {...base,status:'review',label:'Vaatii erilliskäsittelyn'};
+  if(r.status==='EXACT_DUPLICATE'){
+   const bank=t.CashPurchaseIntakeBank.find(v=>eqId(v.external_transaction_id,r.external_transaction_id));
+   const intake=bank&&t.CashPurchaseIntake.find(i=>i.intake_id===bank.intake_id);
+   const payment=t.Payments.find(p=>eqId(p.external_transaction_id,r.external_transaction_id));
+   const allocation=payment&&t.PaymentAllocations.find(a=>a.payment_id===payment.payment_id);
+   const invoice=allocation&&t.Invoices.find(i=>i.invoice_id===allocation.invoice_id);
+   const linked=intake?{label:Practice.supplierName(intake.supplier_legal_key)+' · '+intake.document_number,kind:'buy'}:invoice?{label:invoice.invoice_number+' · '+invoice.buyer_snapshot_json?.name,kind:'sales'}:null;
+   return {...base,linked,status:linked?'matched':'known',label:linked?'Kohdistettu · tarkista kirjaus':'Jo tunnistettu TEST-lähde'};
+  }
+  if(r.status!=='NEW_REVIEW')return {...base,status:'review',label:'Tarkistettava'};
+  let candidates=[],pending=[];
+  if(r.amount_cents<0&&(!r.reference||/^SYNTHETIC-[A-Za-z0-9._:-]+$/.test(r.reference))){
+   candidates=t.CashPurchaseIntake.filter(i=>i.review_status==='LINKED_AP_TEST').flatMap(i=>{
+    const p=t.CashVatPurchases.find(p=>p.purchase_id===i.purchase_id);
+    if(!p||p.performance_date>r.booking_date)return [];
+    const paid=t.CashVatPurchaseEvents.filter(e=>e.purchase_id===p.purchase_id&&e.event_type==='PAYMENT').reduce((n,e)=>n+e.gross_cents,0),open=p.gross_cents-paid;
+    return -r.amount_cents<=open&&(i.document_kind!=='RECEIPT'||-r.amount_cents===open)?[{id:i.intake_id,label:Practice.supplierName(i.supplier_legal_key)+' · '+i.document_number,amount:open,date:p.performance_date}]:[];
+   });
+   pending=t.CashPurchaseIntake.filter(i=>i.review_status==='READY_FOR_AP_TEST'&&i.source_json.gross_cents===-r.amount_cents&&i.document_date<=r.booking_date).map(i=>({id:i.intake_id,label:Practice.supplierName(i.supplier_legal_key)+' · '+i.document_number,amount:i.source_json.gross_cents,date:i.document_date}));
+  }else if(r.amount_cents>0){
+   candidates=t.Invoices.filter(i=>i.state==='ISSUED'&&i.kind==='INVOICE'&&i.issue_date<=r.booking_date&&i.reference&&i.reference===String(r.reference||'').replace(/\s/g,'')).flatMap(i=>{
+    const credits=t.CreditNotes.filter(c=>c.original_invoice_id===i.invoice_id).map(c=>t.Invoices.find(v=>v.invoice_id===c.credit_invoice_id)).filter(c=>c?.state==='ISSUED').reduce((n,c)=>n+c.gross_cents,0),paid=t.PaymentAllocations.filter(a=>a.invoice_id===i.invoice_id).reduce((n,a)=>n+a.amount_cents,0),open=i.gross_cents+credits-paid;
+    return open>=r.amount_cents?[{id:i.invoice_id,label:i.invoice_number+' · '+i.buyer_snapshot_json?.name,amount:open,date:i.issue_date}]:[];
+   });
+  }
+  return {...base,candidates,pending,status:candidates.length||pending.length?'suggested':'unmatched',label:candidates.length?'Täsmäytysehdotus':pending.length?'Tosite odottaa hyväksyntää':'Ei täsmäytetty'};
+ });
+}
+function itemCounts(items){return {suggested:items.filter(i=>i.status==='suggested').length,unmatched:items.filter(i=>['unmatched','review'].includes(i.status)).length,matched:items.filter(i=>i.status==='matched').length,known:items.filter(i=>i.status==='known').length};}
+function badge(parent,kind,text){const b=add(parent,'span',text);b.className='recon-badge '+kind;return b;}
+function applyBankMode(){
+ $('bankEditorPane').hidden=bankMode!=='editor';$('statementMonths').hidden=bankMode!=='reconcile'||!bankShowMonths;$('statementReview').hidden=bankMode==='reconcile'&&bankShowMonths;$('statementStatus').hidden=bankMode==='reconcile'&&bankShowMonths;
+ $('bankEditMode').setAttribute('aria-pressed',String(bankMode==='editor'));$('bankReviewMode').setAttribute('aria-pressed',String(bankMode==='reconcile'));
+}
+async function renderStatementMonths(state){
+ const box=$('statementMonths');box.replaceChildren();add(box,'h3','Kuukaudet · TEST-yritystili');
+ const statements=[...state.practiceStatements].sort((a,b)=>b.month.localeCompare(a.month));
+ if(!statements.length){add(box,'p','Ei vielä tallennettuja TEST-tiliotteita. Syötä ensimmäinen tiliote.');return;}
+ for(const s of statements){
+  const info=await app.statementStatus(s.month),items=statementItems(state,s,info.preview),counts=itemCounts(items);
+  const card=action(box,'',async()=>{if(bankDirty&&!confirm('Hylätäänkö tallentamattomat TEST-tilioterivit?'))return;bankDetailId=null;bankFilter='all';bankMode='reconcile';bankShowMonths=false;await loadBank(s.month);$('statementReview').scrollIntoView({block:'start'});});
+  card.className='recon-month';card.setAttribute('aria-label','Avaa '+displayMonth(s.month)+' TEST-tiliote');card.setAttribute('aria-current',String(s.month===bankSavedMonth));
+  add(card,'strong',displayMonth(s.month));add(card,'small','TEST-yritystili · '+displayDate(s.end)+' · '+s.rows.length+' tapahtumaa');
+  const badges=add(card,'div');badges.className='recon-badges';
+  badge(badges,'suggested',counts.suggested+' ehdotusta');badge(badges,'unmatched',counts.unmatched+' tarkistettavaa');badge(badges,'matched',counts.matched+' kohdistettu');
+  if(counts.known)badge(badges,'known',counts.known+' tunnistettu');
+  if(!info.preview.reviewReady)badge(badges,'unmatched','Saldo tarkistettava');
  }
+}
+function transactionCard(parent,item,open){
+ const card=action(parent,'',open);card.className='recon-card '+item.status;card.setAttribute('aria-label','Avaa tapahtuma '+item.desc+' '+money(item.r.amount_cents));
+ const left=add(card,'span');add(left,'strong',item.desc);add(left,'small',displayDate(item.r.booking_date));
+ const right=add(card,'span');right.className='recon-amount'+(item.r.amount_cents>0?' income':'');add(right,'strong',money(item.r.amount_cents));
+ const state=add(card,'span');state.className='recon-status';badge(state,item.status,item.label);
+ const suggestion=item.linked||item.candidates[0]||item.pending[0];
+ if(suggestion)add(card,'small',(item.linked?'Kohdistettu: ':'Mahdollinen tosite: ')+suggestion.label);
+}
+async function renderBankDetail(box,item,state){
+ const r=item.r,back=action(box,'‹ Tapahtumiin',async()=>{bankDetailId=null;await bankReview(true);});
+ back.className='recon-back';
+ const hero=add(box,'section');hero.className='recon-hero';add(hero,'h3',item.desc);const amount=add(hero,'strong',money(r.amount_cents));amount.className='recon-bigamount'+(r.amount_cents>0?' income':'');add(hero,'p',displayDate(r.booking_date));if(r.reference)add(hero,'p','Viite: '+r.reference);badge(hero,item.status,item.label);
+ if(item.linked){
+  const pair=add(box,'div');pair.className='box';add(pair,'h4','Kohdistettu tosite');add(pair,'p',item.linked.label);add(pair,'p','Kohdistus ei yksin ole kirjanpitokirjaus. Tarkista maksun kirjaus erikseen.');
+  action(pair,item.linked.kind==='buy'?'Avaa Ostolaskut':'Avaa Myyntilaskut',()=>tab(item.linked.kind));return;
+ }
+ if(['known','review'].includes(item.status)){add(box,'p','Tapahtuma vaatii erillisen tarkistuksen. Sitä ei voi kohdistaa tähän tavalliseen TEST-kirjaukseen.');return;}
+ const lookup=add(box,'div');lookup.className='box';add(lookup,'h4','Täsmäytysehdotukset');
+ const search=add(lookup,'input');search.type='search';search.placeholder='Etsi tositetta nimellä tai numerolla';search.setAttribute('aria-label','Etsi tositetta');search.hidden=true;
+ action(lookup,'Etsi tositetta',async()=>{search.hidden=false;search.focus();});
+ const result=add(lookup,'div');
+ function displayCandidates(){
+  result.replaceChildren();const q=search.value.toLocaleLowerCase('fi-FI').trim(),matches=item.candidates.filter(c=>(c.label+' '+c.date+' '+money(c.amount)).toLocaleLowerCase('fi-FI').includes(q)),pending=item.pending.filter(c=>(c.label+' '+c.date+' '+money(c.amount)).toLocaleLowerCase('fi-FI').includes(q));
+  if(!matches.length&&!pending.length)add(result,'p',q?'Ei hakua vastaavia kelvollisia TEST-tositteita.':'Täsmäytysehdotuksia ei löytynyt. Etsi tai luo tosite.');
+  if(matches.length){
+   const label=add(result,'label',r.amount_cents<0?'Valitse hyväksytty ostotosite':'Valitse viitteeltään vastaava myyntilasku'),sel=add(label,'select');const none=add(sel,'option','Valitse TEST-tosite');none.value='';
+   for(const c of matches){const o=add(sel,'option',c.label+' · '+money(c.amount));o.value=c.id;}
+   action(result,'Kohdista TEST-tapahtuma',async()=>{if(!sel.value)throw Error('Valitse kohdistettava TEST-tosite.');if(!confirm('Kohdistetaanko tapahtuma TEST-tositteeseen? Kirjanpitokirjaus hyväksytään erikseen.'))return;await app.matchStatement(bankSavedMonth,r.external_transaction_id,r.amount_cents<0?{intake_id:sel.value}:{invoice_id:sel.value});await loadBank(bankSavedMonth);tell('TEST-tapahtuma kohdistettu. Hyväksy kirjaus erikseen.');});
+  }
+  for(const c of pending){
+   const p=add(result,'div');p.className='box';add(p,'b',c.label);add(p,'p',displayDate(c.date)+' · '+money(c.amount)+' · Saapunut, odottaa hyväksyntää');
+   const expense=expenseSelect(p,'bank-intake-'+c.id,state);
+   action(p,'Hyväksy saapunut TEST-tosite',async()=>{if(!expense.value)throw Error('Valitse kulutili.');if(!confirm('Hyväksytäänkö synteettinen TEST-tosite ostoreskontraan? Maksua tai kirjanpitoa ei vielä kirjata.'))return;await app.accept(c.id,expense.value);await bankReview(true);tell('TEST-tosite hyväksytty. Valitse se vielä kohdistettavaksi.');});
+  }
+ }
+ search.oninput=displayCandidates;displayCandidates();
+ if(r.amount_cents<0&&(!r.reference||/^SYNTHETIC-[A-Za-z0-9._:-]+$/.test(r.reference))){
+  const create=add(box,'div');create.className='box';add(create,'h4','Puuttuva tosite');
+  action(create,'+ Uusi TEST-tosite',async()=>{form.hidden=false;});
+  const form=add(create,'div');form.hidden=true;add(form,'p','Luo vain kuvitteellinen kuitti tiliotteen summalle '+money(-r.amount_cents)+'. Oikeaa liitettä ei synny.');
+  const supplier=add(add(form,'label','TEST-toimittaja'),'select');partnerOptions(supplier);
+  const vat=add(add(form,'label','Valitse ALV tositteelta'),'select');let o=add(vat,'option','Valitse ALV');o.value='';for(const rate of [2550,1350,1000,0]){o=add(vat,'option',vatLabel(rate));o.value=String(rate);}
+  action(form,'Luo saapunut TEST-kuitti',async()=>{if(vat.value==='')throw Error('Valitse ALV-kanta.');if(!confirm('Luodaanko vain synteettinen harjoituskuitti? Ei kirjausta eikä automaattista kohdistusta.'))return;await app.receiveStatementReceipt(bankSavedMonth,r.external_transaction_id,supplier.value,Number(vat.value));await bankReview(true);tell('TEST-kuitti luotu. Hyväksy se ja kohdista erikseen.');});
+ }else if(r.amount_cents>0){add(box,'p','Myyntisuoritukselle tarvitaan vahvistettu TEST-myyntilasku ja vastaava viite.');action(box,'Avaa Myyntilaskut',()=>tab('sales'));}
+ const more=add(box,'details');add(more,'summary','Muut tapahtumalajit · erillinen tarkistus');add(more,'p','Nämä eivät ole tavallisia ostokuitteja eikä niille tehdä automaattista kulukirjausta.');const ul=add(more,'ul');for(const label of Practice.reviewLabels)add(ul,'li',label);
+}
+async function bankReview(saved){
+ applyBankMode();const box=$('statementReview');box.replaceChildren();
+ const state=await app.read();
+ if(bankMode==='reconcile'&&bankShowMonths){await renderStatementMonths(state);return;}
+ if(!saved||!bankVerified||!bankState?.saved){add(box,'p','Tallenna saldoltaan täsmäävä TEST-tiliote ennen kohdistamista.');return;}
+ const statement=bankState.saved,items=statementItems(state,statement,bankVerified),counts=itemCounts(items);
+ const selected=items.find(i=>i.r.external_transaction_id===bankDetailId);
+ if(selected){await renderBankDetail(box,selected,state);return;}
+ if(bankMode==='reconcile'){const back=action(box,'‹ Kuukaudet',async()=>{bankShowMonths=true;bankDetailId=null;await bankReview(true);$('statementMonths').scrollIntoView({block:'start'});});back.className='recon-back';}
+ const hero=add(box,'div');hero.className='recon-hero';add(hero,'h3',displayMonth(statement.month)+' · TEST-yritystili');add(hero,'p','Tiliote päättyy '+displayDate(statement.end));
+ const stats=add(hero,'div');stats.className='recon-stats';
+ for(const [label,value] of [['Tulot',items.reduce((n,i)=>n+Math.max(i.r.amount_cents,0),0)],['Menot',items.reduce((n,i)=>n+Math.min(i.r.amount_cents,0),0)]]){const div=add(stats,'div');add(div,'small',label);add(div,'strong',money(value));}
+ const badges=add(hero,'div');badges.className='recon-badges';badge(badges,'suggested',counts.suggested+' ehdotusta');badge(badges,'unmatched',counts.unmatched+' tarkistettavaa');badge(badges,'matched',counts.matched+' kohdistettu');if(counts.known)badge(badges,'known',counts.known+' tunnistettu');
+ if(!bankVerified.reviewReady){add(hero,'p','Tiliotteen saldo tai lähde vaatii tarkistuksen. Kohdistuksia ei tehdä.');}
+ add(box,'p','Kohdistus luo vain TEST-maksutositteen. Hyväksy kirjanpitokirjaus erikseen.');
+ const filters=add(box,'div');filters.className='recon-filter';for(const [id,label] of [['all','Kaikki'],['suggested','Ehdotukset'],['unmatched','Ei täsmäytetty'],['matched','Kohdistetut']]){
+  const b=action(filters,label,async()=>{bankFilter=id;await bankReview(true);});b.setAttribute('aria-pressed',String(bankFilter===id));}
+ const query=add(box,'input');query.type='search';query.placeholder='Etsi tapahtumaa';query.setAttribute('aria-label','Etsi tapahtumaa');
+ const list=add(box,'div');list.className='recon-list';
+ function drawList(){
+  list.replaceChildren();const q=query.value.toLocaleLowerCase('fi-FI');
+  const filtered=items.filter(i=>(bankFilter==='all'||bankFilter==='unmatched'&&['unmatched','review'].includes(i.status)||bankFilter==='matched'&&['matched','known'].includes(i.status)||i.status===bankFilter)&&(i.desc+' '+i.r.booking_date+' '+(i.r.reference||'')+' '+money(i.r.amount_cents)).toLocaleLowerCase('fi-FI').includes(q));
+  for(const [label,keys] of [['Täsmäytysehdotukset',['suggested']],['Ei täsmäytetty',['unmatched','review']],['Kohdistetut ja tunnistetut',['matched','known']]]){
+   const group=filtered.filter(i=>keys.includes(i.status));if(!group.length)continue;
+   add(list,'h4',label+' · '+group.length+' kpl');for(const item of group)transactionCard(list,item,async()=>{bankDetailId=item.r.external_transaction_id;await bankReview(true);$('statementReview').scrollIntoView({block:'start'});});
+  }
+  if(!filtered.length)add(list,'p','Ei valintaa vastaavia TEST-tapahtumia.');
+ }
+ query.oninput=drawList;drawList();
 }
 async function loadBank(month){
  const inputs=['bankMonth','bankEnd','bankOpening','bankClosing'];for(const id of inputs)$(id).disabled=true;
  let day,next;try{day=await date();if(!month||month>day.slice(0,7))throw Error('Valitse jo alkanut harjoituskuukausi.');next=await app.statementStatus(month);}finally{for(const id of inputs)$(id).disabled=id!=='bankMonth'&&!!bankState?.preview?.locked;}
- bankState=next;const old=bankState.saved;bankSavedMonth=month;bankDirty=false;bankVerified=bankState.preview;
+ if(bankSavedMonth!==month){bankDetailId=null;bankFilter='all';}bankState=next;const old=bankState.saved;bankSavedMonth=month;bankDirty=false;bankVerified=bankState.preview;
  $('bankMonth').value=month;$('bankMonth').max=day.slice(0,7);$('bankEnd').min=month+'-01';$('bankEnd').max=bankState.latestEnd;$('bankEnd').value=old?.end||bankState.latestEnd;
  const opening=old?.opening_cents??bankState.previousClosing;
  $('bankOpening').value=opening==null?'':decimal(opening);$('bankClosing').value=old==null?'':decimal(old.closing_cents);
@@ -220,13 +343,15 @@ async function loadBank(month){
 }
 async function bankTab(){if(bankDirty){drawBankRows();return;}await loadBank(bankSavedMonth||(await date()).slice(0,7));}
 function bankControls(){
+ $('bankEditMode').onclick=()=>job(async()=>{bankMode='editor';bankDetailId=null;applyBankMode();if(!bankDirty)await bankReview(!!bankState?.saved);});
+ $('bankReviewMode').onclick=()=>job(async()=>{if(bankDirty&&!confirm('Hylätäänkö tallentamattomat TEST-tilioterivit ja avataan täsmäytys?'))return;if(bankDirty)await loadBank(bankSavedMonth);bankMode='reconcile';bankShowMonths=true;bankDetailId=null;applyBankMode();await bankReview(!!bankState?.saved);$('statementMonths').scrollIntoView({block:'start'});});
  $('bankMonth').onchange=()=>job(async()=>{const month=$('bankMonth').value;if(bankDirty&&!confirm('Hylätäänkö tallentamattomat TEST-tilioterivit?')){$('bankMonth').value=bankSavedMonth;return;}try{await loadBank(month);}catch(e){$('bankMonth').value=bankSavedMonth;throw e;}});
  for(const id of ['bankEnd','bankOpening','bankClosing'])$(id).oninput=invalidateBank;
  $('statementAdd').onclick=()=>{if(bankRows.length>=200)return tell('Enintään 200 TEST-tapahtumaa.');bankRows.push(blankRow());invalidateBank();drawBankRows();};
  $('statementExample').onclick=()=>{if(bankRows.length>197)return tell('Enintään 200 TEST-tapahtumaa.');bankRows.push({...blankRow(),description:'TEST-myynnin suoritus',income:'125,50'},{...blankRow(),description:'TEST-palveluosto',expense:'113,50'},{...blankRow(),description:'TEST-pankkikulu',expense:'5,00'});invalidateBank();drawBankRows();};
  $('statementSort').onclick=()=>{bankRows.sort((a,b)=>a.day.localeCompare(b.day));invalidateBank();drawBankRows();};
  $('statementPreview').onclick=()=>job(async()=>{bankVerified=await app.previewStatement(bankMeta(),formRows());drawBankRows();const saved=!bankDirty&&!!bankState.saved;statementMessage(bankVerified,saved);await bankReview(saved);});
- $('statementSave').onclick=()=>job(async()=>{await app.saveStatement(bankMeta(),formRows());await loadBank(bankSavedMonth);tell('TEST-tiliote tallennettu. Ei kirjanpitokirjausta.');});
+ $('statementSave').onclick=()=>job(async()=>{await app.saveStatement(bankMeta(),formRows());bankDetailId=null;await loadBank(bankSavedMonth);tell('TEST-tiliote tallennettu. Ei kirjanpitokirjausta.');});
  $('statementImport').onclick=()=>job(async()=>{
   if(bankRows.length&&!confirm('Korvataanko näkyvät TEST-rivit CSV-esikatselulla?'))return;
   const file=$('statementFile').files[0];let text=$('statementText').value;
@@ -241,7 +366,7 @@ try{
  if(!navigator.locks||!crypto.randomUUID)throw Error('Avaa harjoitus tavallisessa ajantasaisessa Chrome-selaimessa. Tallennusta ei voi turvallisesti käyttää tässä selaimessa.');
  app=Practice.create(localStorage,uuid,navigator.locks);partnerOptions($('saleCustomer'));partnerOptions($('purchaseSupplier'));$('purchaseVat').onchange=purchaseTotals;$('purchaseAmount').oninput=purchaseTotals;purchaseTotals();
  $('advance').onclick=()=>job(async()=>{await app.setDate($('date').value);await refresh();tell('Harjoituspäivä päivitetty.');});
- $('reset').onclick=()=>job(async()=>{if(!confirm('Poistetaanko kaikki Spara TEST Oy:n harjoitustiedot tässä selaimessa? Oikeaan Spara Energia Oy:hyn tämä ei vaikuta.'))return;await app.reset();selectedSale=null;selectedPurchase=null;bankDirty=false;bankSavedMonth=null;bankVerified=null;bankRows=[];await refresh();tell('Harjoitusjakso nollattu.');});
+ $('reset').onclick=()=>job(async()=>{if(!confirm('Poistetaanko kaikki Spara TEST Oy:n harjoitustiedot tässä selaimessa? Oikeaan Spara Energia Oy:hyn tämä ei vaikuta.'))return;await app.reset();selectedSale=null;selectedPurchase=null;bankDirty=false;bankSavedMonth=null;bankVerified=null;bankRows=[];bankDetailId=null;bankFilter='all';bankMode='editor';bankShowMonths=true;await refresh();tell('Harjoitusjakso nollattu.');});
  $('draft').onclick=()=>job(async()=>{const net=cents($('saleAmount')),d=await date();const a=await rpc('invoices.createDraft',{account_id:$('saleCustomer').value,currency:'EUR',rows:[row(net)]});await rpc('invoices.updateDraft',{invoice_id:a.invoice.invoice_id,expected_version:a.version,patch:{service_from:d}});selectedSale=a.invoice.invoice_id;await sales();tell('TEST-luonnos luotu.');});
  $('purchase').onclick=()=>job(async()=>{await app.receive($('purchaseSupplier').value,cents($('purchaseAmount')),$('purchaseKind').value,Number($('purchaseVat').value));await purchases();tell('TEST-ostotosite saapui vastaanottoon. Tarkista ja hyväksy se erikseen.');});
  $('samples').onclick=()=>job(async()=>{for(const [n,c] of Practice.companies.entries())await app.receive(c.account_id,n===0?10000:18000,'INVOICE');await purchases();tell('Kaksi TEST-esimerkkilaskua saapui vastaanottoon.');});

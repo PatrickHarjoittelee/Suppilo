@@ -15,13 +15,14 @@ oikeita kirjanpitokirjauksia eikä maksuja.
    Käytä vain kuvitteellisia nimiä ja tunnuksia. Enintään 200 tapahtumaa.
 4. Tarkista saldo; erillinen TEST-tiliotteen tallennus säilyttää rivit tässä
    selaimessa. Sentin ero estää kohdistamisen. Tarkista myös lähdetunnisteet.
-5. Täsmäävän tallennetun tiliotteen tapahtumaa voi kohdistaa olemassa
+5. Avaa Täsmäytys-painikkeesta tallennettujen kuukausien kortit, valitse kuukausi ja avaa tapahtuma. Näet ehdotukset, tarkistettavat ja kohdistetut, tulot ja menot sekä tositteen hakutoiminnon.
+   Täsmäävän tallennetun tiliotteen tapahtumaa voi kohdistaa olemassa
    olevaan hyväksyttyyn ostotositteeseen tai viitteeltään vastaavaan
    vahvistettuun TEST-myyntilaskuun. Osittaiset ostolaskumaksut ovat mahdollisia;
    kuitti vaatii täsmälleen avoimen summan. Kohdistus ei hyväksy kirjanpidon
    kirjausta: hyväksy se erikseen Myyntilaskuissa tai Ostolaskuissa.
-   Pankkikulu, puuttuva viite, palautus, ristiriita sekä muut epäselvät tapahtumat
-   jäävät tarkistettaviksi; ei automaattista tiliöintiä.
+   Jos negatiiviselta TEST-tapahtumalta puuttuu tosite, luo kuvitteellinen kuitti tapahtuman summalle ja päivälle valitsemalla TEST-toimittaja ja ALV-kanta. Hyväksy saapunut tosite, valitse kulutili ja kohdistus erikseen. Todellisen kuitin kuvaa tai liitettä ei synny.
+   Pankkikulu, puuttuva viite, palautus, ristiriita sekä muut epäselvät tapahtumat jäävät tarkistettaviksi; ei automaattista tiliöintiä.
 6. Kohdistetun tai myöhemmän kuukauden perustana olevan tiliotteen lähdettä
    ei muuteta harjoituksessa. Nollaus koskee vain TEST-yritystä.
 
@@ -31,3 +32,13 @@ ei arkistoida harjoituksessa; tallennetaan normalisoitu TEST-lähdeluonnos.
 Varsinaiset yrityskohtaiset pankkimuodot, PDF/CSV-arkistointi, oikea
 pankkitili, tositteet, katkeamaton kirjausketju ja tuotantokäyttö vaativat
 erillisen suojatun, hyväksytyn integraation.
+
+
+## Tiliöintinimikkeet
+Yleisimpiä kulunimikkeiden hakusanoja täydennettiin TEST-tilikarttaan.
+Uudet tunnukset ovat yksinomaan TEST-koodeja; aiempia tilejä, nimikkeitä,
+kirjauksia ja lähteitä ei vaihdeta. Verojen, tase-erien, lainojen, palkkojen
+ja vähennysrajoitteisten kulujen nimikkeet näytetään erilliskäsittelyn
+ohjetietona, ei tavallisen täysin vähennyskelpoisen ostokirjauksen tileinä.
+Todelliset tilinumerot ja verokäsittely vahvistetaan yrityksen oman
+tilikartan ja kirjanpitoaineiston perusteella.
