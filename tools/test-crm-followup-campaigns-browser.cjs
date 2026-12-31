@@ -49,4 +49,30 @@ const held=page.locator('.bulk-rejected-row').filter({hasText:'Held Co'});assert
 const manual=page.locator('.bulk-rejected-row').filter({hasText:'Manual Warning Co'});assert.equal(await manual.getByRole('button',{name:'✓ Hyväksy'}).isEnabled(),true);
 await manual.getByRole('button',{name:'✓ Hyväksy'}).click();
 await page.locator('#bulk-preview').getByText('Lähetykseen valittu 3 / 3 kelvollista vastaanottajaa').waitFor();
-await page.locator('#bulk-start-btn').click();await page.locator('#bulk-preview').getByText('Lähetykseen valittu 3 / 3 kelvollista vastaanottajaa').waitFor();assert.equal(await page.locator('#bulk-progress').isVisible(),false);assert.deepEqual(errors,[]);await page.close();console.log(width+'px actual CRM campaign preview passed');}}finally{await browser.close();server.close();}})().catch(e=>{console.error(e);server.close();process.exitCode=1;});
+await page.locator('#bulk-start-btn').click();await page.locator('#bulk-preview').getByText('Lähetykseen valittu 3 / 3 kelvollista vastaanottajaa').waitFor();assert.equal(await page.locator('#bulk-progress').isVisible(),false);
+// Actual CRM click path, synthetic Graph response only: historical sender
+// restriction must stop before any per-recipient claim or real send.
+await page.evaluate(()=>{
+ window.confirm=()=>true;microsoftAccount={username:'sender@example.invalid'};
+ microsoftAccessToken=async()=> 'TEST-TOKEN';updateMicrosoftStatus=()=>{};
+ window.__sends=0;window.__writes=0;
+ createAndSendGraphMessage=async()=>{__sends++;throw Error('Unexpected send');};
+ sheetPut=sheetAppend=async()=>{__writes++;throw Error('Unexpected write');};
+ window.fetch=async url=>{if(!String(url).startsWith('https://graph.microsoft.com/v1.0/me/messages?'))throw Error('Unexpected request');return {ok:true,json:async()=>({value:[{subject:'Undeliverable',body:{content:'550 5.1.8 Access denied, bad outbound sender AS(42004)'}}]})};};
+});
+await page.locator('#bulk-start-btn').click();
+await page.locator('#bulk-progress').getByText(/lähettäjätilin rajoitus 550 5.1.8 havaittu/).waitFor();
+assert.deepEqual(await page.evaluate(()=>[__sends,__writes,!!localStorage.getItem(bulkSenderHoldKey())]),[0,0,true]);
+// Actual reminder worker: a failed original and an old Toimitettu label
+// are both held. The original tickets remain unchanged and no call is added.
+const hold=await page.evaluate(async()=>{
+ const ids=['F','U'];allProspects=ids.map(id=>({spara_id:id,vaihe:'Sovi tapaaminen',aktiviteetit:JSON.stringify([{id:'TK'+id,tyyppi:'sahkoposti',contactId:'Y'+id,tila:id==='F'?'Toimitusvirhe':'Toimitettu',done:true}])}));
+ reminderQueue=ids.map((id,i)=>({id:'R'+id,tili_id:id,ticket_id:'TK'+id,contact_id:'Y'+id,recipient_email:'test'+id+'@example.invalid',status:'pending',due_at:'2026-12-30T12:00:00Z',original_sent_at:'2026-12-20T12:00:00Z',baseline_stage:'Sovi tapaaminen',_rowIndex:i+2}));
+ sheetGet=async range=>{const r=reminderQueue.find(q=>range.endsWith('!A'+q._rowIndex+':J'+q._rowIndex));if(!r)throw Error('Unexpected read');return [[r.id,r.tili_id,r.ticket_id,r.contact_id,'sender@example.invalid',r.recipient_email,r.due_at,'1','T3',r.status]];};
+ sheetPut=async()=>{__writes++;};updateSummary=applyFilters=renderDashboard=()=>{};currentId=null;
+ const before=allProspects.map(p=>p.aktiviteetit);
+ await processOverdueReminders('TEST-TOKEN');
+ return {statuses:reminderQueue.map(r=>r.status),reasons:reminderQueue.map(r=>r.last_error),unchanged:JSON.stringify(before)===JSON.stringify(allProspects.map(p=>p.aktiviteetit)),sends:__sends};
+});
+assert.deepEqual(hold.statuses,['blocked','blocked']);assert.match(hold.reasons[0],/epäonnistui/);assert.match(hold.reasons[1],/ei ole vahvistettu/);assert.equal(hold.unchanged,true);assert.equal(hold.sends,0);
+assert.deepEqual(errors,[]);await page.close();console.log(width+'px actual CRM campaign preview passed');}}finally{await browser.close();server.close();}})().catch(e=>{console.error(e);server.close();process.exitCode=1;});

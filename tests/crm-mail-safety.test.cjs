@@ -1,0 +1,34 @@
+const {test}=require('node:test');const assert=require('node:assert/strict');const fs=require('node:fs');
+const api=require('../crm-mail-safety.js');
+const src=fs.readFileSync(require('node:path').join(__dirname,'../crm.html'),'utf8');
+const row={ticket_id:'ticket-test',contact_id:'contact-test',recipient_email:'test@example.invalid'};
+const original={id:row.ticket_id,contactId:row.contact_id,tila:'Toimitettu',done:true,transportRecipient:row.recipient_email};
+test('Graph acceptance, old label, no NDR and explicit failure remain on hold',()=>{
+ for(const a of [original,{...original,transportState:'submitted'},{...original,transportState:'failed'},{...original,transportState:'delivered'}]){
+  assert.equal(api.hasVerifiedDelivery(a),false);assert.match(api.reminderHoldReason(row,a),/ei lähetetä/);
+ }
+ assert.match(api.reminderHoldReason(row,null),/täsmäyttää/);
+ assert.match(api.reminderHoldReason(row,{...original,tila:'Toimitusvirhe'}),/epäonnistui/);
+});
+test('trace evidence matched to original still requires distinct review; wrong recipient remains held',()=>{
+ const delivered={...original,transportState:'delivered',transportEvidence:'exchange_message_trace',transportTraceId:'TRACE-TEST-1',transportVerifiedAt:'2026-12-31T12:00:00Z'};
+ assert.equal(api.hasVerifiedDelivery(delivered),true);assert.match(api.reminderHoldReason(row,delivered),/erillistä tarkistusta/);
+ assert.match(api.reminderHoldReason(row,{...delivered,transportRecipient:'wrong@example.invalid'}),/ei lähetetä/);
+});
+test('sender restriction and delivery notices are not contacts replying',()=>{
+ for(const value of ['550 5.1.8 Access denied, bad outbound sender AS(42004)','550 5.1.8','Bad outbound sender'])assert.equal(api.isSenderRestriction(value),true);
+ assert.equal(api.isSenderRestriction('550 5.1.1 user unknown'),false);
+ assert.equal(api.isDeliveryNotice('Ei voitu toimittaa: TEST'),true);assert.equal(api.isDeliveryNotice('Undeliverable: TEST'),true);
+ assert.equal(api.isDeliveryNotice('Kiitos kiinnostavasta viestistä'),false);
+});
+test('Retry-After seconds and HTTP date; no automatic replay path',()=>{
+ const now=Date.parse('2026-12-31T12:00:00Z');assert.equal(api.retryUntil('120',now),now+120000);assert.equal(api.retryUntil('Thu, 31 Dec 2026 12:05:00 GMT',now),now+300000);assert.equal(api.retryUntil('invalid',now),0);
+ const bulk=src.slice(src.indexOf('async function startBulkEmailSend()'),src.indexOf('function soittoyritysCount'));
+ assert.match(bulk,/x\.selected\.length>BULK_EMAIL_MAX_PER_RUN/);assert.match(bulk,/await assertBulkSenderAvailable\(token\)/);assert.match(bulk,/bulkRecordTransportError\(e\);[\s\S]*?break;/);assert.match(src,/const BULK_EMAIL_DELAY_MS = 60000;/);
+ assert.match(bulk,/transportState:'submitted'/);assert.match(bulk,/localStorage.setItem\(bulkUncertainAttemptKey\(\),[\s\S]*?await createAndSendGraphMessage/);assert.match(src,/if\(sendRes.status!==202\)throw Error/);assert.match(bulk,/stopped='Kirjaus epäonnistui/);assert.doesNotMatch(bulk,/tila:'Toimitettu'/);
+});
+test('reminder worker has no email or call dispatch, original preserved; blocked rows stay blocked on edit',()=>{
+ const worker=src.slice(src.indexOf('async function processOverdueReminders('),src.indexOf('// Avaa saman lomakkeen'));
+ assert.doesNotMatch(worker,/createAndSendGraphMessage|maybeCreateSoittoyritysTask|enqueueReminderSeries/);assert.match(worker,/markReminderRow\(r,'blocked'/);assert.match(worker,/row\?\.\[0\]!==r\.id/);
+ assert.match(src,/preservedStatus=r\.status==='blocked'\|\|r\.status==='failed'\?'blocked':'pending'/);assert.match(src,/reminder1TemplateId,'blocked'/);assert.match(src,/reminder2TemplateId,'blocked'/);
+});
