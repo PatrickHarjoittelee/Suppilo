@@ -1,0 +1,10 @@
+<!doctype html><html lang="fi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Suppilo – Tositeyhteys</title>
+<style>body{font:16px/1.5 system-ui;background:#101722;color:#f5f7fa;max-width:680px;margin:auto;padding:20px}button,a{font:inherit;color:#fff;background:#285c84;border:1px solid #7092ab;border-radius:8px;padding:12px;display:inline-block;text-decoration:none}button:disabled{opacity:.5}section{border:1px solid #465366;border-radius:12px;padding:16px;margin:12px 0}#status{white-space:pre-wrap;overflow-wrap:anywhere}select{font:inherit;color:inherit;background:#203044;width:100%;margin:12px 0;padding:10px}</style>
+</head><body><h1>Tositteiden vastaanotto ja arkisto</h1><p>Omistajan erillinen suojattu palveluyhteys. Valitse vain yrityksen hyväksytyt Google Drive -kansiot. Alkuperäisiin sähköposteihin ei kosketa. Tämä vaihe varmentaa yhteydet, ei käynnistä vastaanottoa.</p>
+<a id="login" href="/auth/start">Kirjaudu Google-tilille</a>
+<div id="setup" hidden>
+<section><h2>Ostolaskut</h2><button id="invoices">Valitse Drive-kansio</button><p id="invoices-label">Ei valittu</p></section>
+<section><h2>Kuitit</h2><button id="receipts">Valitse Drive-kansio</button><p id="receipts-label">Ei valittu</p></section>
+<button id="verify" disabled>Varmenna valinnat ja sähköpostiyhteys</button>
+<section id="verified" hidden><h2>Varmennetut kohteet</h2><div id="catalog"></div></section>
+</div><p id="status" role="status"></p><script src="/setup.js" defer></script></body></html>
