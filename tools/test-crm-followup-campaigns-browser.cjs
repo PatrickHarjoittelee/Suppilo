@@ -14,6 +14,7 @@ await page.getByRole('button',{name:'Jatkoviestikampanjat'}).click();
 await page.getByRole('button',{name:'Toimitusten täsmäytys (vain luku)'}).click();
 await page.getByText('1 kirjattua lähetystä · 1 täsmäävää toimitusvirhettä · 0 ilman toimitusvahvistusta · 0 täsmäytettävää · 1 ehjää kahden muistutuksen sarjaa.').waitFor();
 await page.getByText('NDR VAHVISTETTU · TK-TEST · 2/2 muistutusta').waitFor();
+const draftFilter=page.getByRole('button',{name:'Palautuneet luonnokset (1)',exact:true});await draftFilter.click();assert.equal(await draftFilter.getAttribute('aria-pressed'),'true');
 await page.getByRole('button',{name:'Esikatsele luonnos',exact:true}).click();
 const matchedPanel=page.locator('[data-matched-draft]');await matchedPanel.getByText('Ei lähetettäväksi.',{exact:false}).waitFor();assert.equal(await matchedPanel.getByRole('button').count(),0);assert.equal(await matchedPanel.locator('iframe').getAttribute('sandbox'),'');await page.frameLocator('[data-matched-draft] iframe').getByText('Hei Test, TEST Co').waitFor();
 await page.locator('#followup-campaign-modal').getByRole('button',{name:'Sulje'}).click();

@@ -151,12 +151,19 @@
           details.textContent=`${result.rows.length} kirjattua lähetystä · ${result.failed} täsmäävää toimitusvirhettä · ${result.unknown} ilman toimitusvahvistusta · ${result.blocked} täsmäytettävää · ${result.validSeries} ehjää kahden muistutuksen sarjaa.`;
           recovery.append(node('p','Ei lähetys- tai tietomuokkaustoimintoa. Ennen mitään myöhempää muutosta tarvitaan riippumaton Exchange Message Trace ja erikseen tarkistettu korvaava viesti. Alkuperäiset tikettilinkit ja ajastukset säilyvät.'));
           const table=node('div',null,'campaign-review-list'),draftPanel=section();draftPanel.setAttribute('data-matched-draft','');
-          const readyCount=result.rows.filter(r=>r.status==='NDR VAHVISTETTU'&&r.queueValid).length;
+          const draftRows=new Set(result.rows.filter(r=>{try{matchedDraft(fresh,r);return true;}catch{return false;}}));
+          const readyCount=draftRows.size;
+          let onlyDrafts=false;
+          const draftFilter=button('Palautuneet luonnokset ('+readyCount+')',()=>{onlyDrafts=!onlyDrafts;draftFilter.setAttribute('aria-pressed',String(onlyDrafts));draftPanel.replaceChildren();drawRecoveryRows();});
+          draftFilter.setAttribute('aria-pressed','false');recovery.append(draftFilter);
           recovery.append(node('p',readyCount+' täsmäävää toimitusvirhettä ja ehjää muistutussarjaa: yksittäisen luonnoksen esikatselu. Voimassaolo päättyy '+fresh.voimassa_asti_helsinki+' (Helsinki). Ei lähetysvalmiita luonnoksia.'));
+          function drawRecoveryRows(){
+          table.replaceChildren();
           for(const r of result.rows){
+            if(onlyDrafts&&!draftRows.has(r))continue;
             const line=node('div',null,'campaign-review-row');
             line.append(node('div',r.company+' · '+r.recipient),node('div',r.status+' · '+(r.ticket||'tiketistä ei varmuutta')+' · '+r.queueCount+'/2 muistutusta'+(r.queueValid?'':' (tarkista)')),node('div',r.reminders.map(q=>q.id+' / '+q.due+' / '+q.state).join(' · ')));
-            if(r.status==='NDR VAHVISTETTU'&&r.queueValid)line.append(button('Esikatsele luonnos',()=>{
+            if(draftRows.has(r))line.append(button('Esikatsele luonnos',()=>{
               draftPanel.replaceChildren();
               try{
                 const d=matchedDraft(fresh,r);
@@ -167,7 +174,9 @@
             }));
             table.append(line);
           }
-          recovery.append(table,draftPanel);
+          if(!table.children.length)table.append(node('p','Ei täsmäytettyjä luonnosesikatseluja.'));
+          }
+          drawRecoveryRows();recovery.append(table,draftPanel);
         }catch(e){details.textContent=e.message;}finally{action.disabled=false;}
       });recovery.append(action);content.append(recovery);
     }
