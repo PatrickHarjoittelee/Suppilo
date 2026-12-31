@@ -10,7 +10,7 @@
   function suppressed(acts,now=new Date()){
     return acts.some(a=>((a.thread||[]).some(t=>t.dir==='in'))||
       /toimitusvirhe|undeliverable|delivery fail|bounce|markkinointikiel|unsubscribe|ei halua.*viest/i.test([a.tila,a.aihe,a.teksti,a.muistiinpanot].join(' '))||
-      (a.tyyppi==='sahkoposti'&&a.tila==='Toimitettu'&&[a.created_at,a.completed_at].some(x=>{const d=new Date(x||'');return !isNaN(d)&&day(d)===day(now);})));
+      (a.tyyppi==='sahkoposti'&&(a.tila==='Toimitettu'||a.transportState)&&[a.created_at,a.completed_at].some(x=>{const d=new Date(x||'');return !isNaN(d)&&day(d)===day(now);})));
   }
   // Only these exact warning reasons are reviewable; any extra reason is
   // a hard hold. Approval never changes CRM verification data.
