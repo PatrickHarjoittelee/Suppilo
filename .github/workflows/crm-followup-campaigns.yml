@@ -1,9 +1,9 @@
 name: CRM follow-up campaign review
 on:
   push:
-    paths: ['crm.html', 'crm-followup-campaigns.js', 'crm-deadline-bulk.js', 'crm-mail-safety.js', 'tests/crm-mail-safety.test.cjs', 'tests/crm-followup-campaigns.test.cjs', 'tools/test-crm-followup-campaigns-browser.cjs', '.github/workflows/crm-followup-campaigns.yml']
+    paths: ['crm.html', 'crm-followup-campaigns.js', 'crm-deadline-bulk.js', 'crm-mail-safety.js', 'tests/crm-mail-safety.test.cjs', 'tests/crm-mail-reconciliation.test.cjs', 'tests/crm-followup-campaigns.test.cjs', 'tools/test-crm-followup-campaigns-browser.cjs', '.github/workflows/crm-followup-campaigns.yml']
   pull_request:
-    paths: ['crm.html', 'crm-followup-campaigns.js', 'crm-deadline-bulk.js', 'crm-mail-safety.js', 'tests/crm-mail-safety.test.cjs', 'tests/crm-followup-campaigns.test.cjs', 'tools/test-crm-followup-campaigns-browser.cjs', '.github/workflows/crm-followup-campaigns.yml']
+    paths: ['crm.html', 'crm-followup-campaigns.js', 'crm-deadline-bulk.js', 'crm-mail-safety.js', 'tests/crm-mail-safety.test.cjs', 'tests/crm-mail-reconciliation.test.cjs', 'tests/crm-followup-campaigns.test.cjs', 'tools/test-crm-followup-campaigns-browser.cjs', '.github/workflows/crm-followup-campaigns.yml']
 permissions:
   contents: read
 jobs:
@@ -16,7 +16,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --test tests/crm-mail-safety.test.cjs tests/crm-followup-campaigns.test.cjs tests/account-ids.test.cjs tests/account-loading.test.cjs tests/crm-append.test.cjs
+      - run: node --test tests/crm-mail-reconciliation.test.cjs tests/crm-mail-safety.test.cjs tests/crm-followup-campaigns.test.cjs tests/account-ids.test.cjs tests/account-loading.test.cjs tests/crm-append.test.cjs
       - name: Browser preview with synthetic data only
         run: |
           npm install --prefix "$RUNNER_TEMP/campaign-playwright" --no-save --no-audit playwright@1.58.2
