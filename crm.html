@@ -1537,7 +1537,7 @@
 // Nostetaan tätä joka kerta kun crm.html muuttuu — helpottaa sen
 // tarkistamista onko selaimessa uusin versio vai vanha välimuistiin
 // jäänyt kopio. Näkyy kirjautumisruudussa ja Asetuksissa.
-const BUILD_ID = '2026-12-31.8';
+const BUILD_ID = '2026-12-31.9';
 applyDashboardThemeAttr();
 document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('.build-marker-text').forEach(el => el.textContent = 'Versio: '+BUILD_ID);
@@ -11336,6 +11336,7 @@ function selectSettingsSection(section){
   if(!['general','sales','finance'].includes(section))section='general';
   document.querySelectorAll('[data-settings-section]').forEach(e=>e.hidden=e.dataset.settingsSection!==section);
   document.querySelectorAll('[data-settings-choice]').forEach(e=>e.setAttribute('aria-pressed',String(e.dataset.settingsChoice===section)));
+  if(section==='finance'&&window.suppiloFinanceResources)window.suppiloFinanceResources.mount(document.getElementById('finance-resource-picker')).refresh();
 }
 function openSettings(section=activeWorkspace()) {
   selectSettingsSection(section);
@@ -12665,6 +12666,9 @@ async function saveGlobalTask() {
       </div>
       </section>
       <section class="workspace-setting" data-settings-section="finance" hidden>
+        <div class="cs-title">Tositteiden vastaanotto ja arkistointi</div>
+        <p style="font-size:12px;color:var(--text2);line-height:1.55">Valitse ostolaskuille ja kuiteille omat varmennetut sähköpostilaatikot. Erillinen arkistokansio säilyttää alkuperäiset tositteet; Exchange ei ole tositearkisto.</p>
+        <div id="finance-resource-picker"><p class="finance-settings-note">Ei varmennettua palveluyhteyttä. Vastaanotto ei ole käytössä.</p></div>
         <div class="cs-title">Tilikartta ja laskutuksen asetukset</div>
         <div class="finance-settings-note"><b>TEST-yritys</b><br>Harjoitteluyrityksen omia ostotilejä ja laskutusta voi muokata erillisessä TEST-näkymässä. Tuotantotilikartan, ALV-asetusten, laskunumerosarjan ja pankkiyhteyksien muutokset edellyttävät vahvistettua tuotantokäyttöönottoa. Aiemmin kirjattuja tositteita ei muuteta tässä näkymässä.<br><br><a class="btn btn-ghost btn-sm" href="billing/practice/index.html?v=20261229.6">Avaa Spara TEST Oy</a></div>
       <div class="section-divider"></div>
@@ -13323,6 +13327,7 @@ async function saveGlobalTask() {
 <script src="billing/client/billingGatewayTransport.js?v=2026-12-29.1"></script>
 <script src="billing/client/nativeFinanceConsole.generated.js?v=2026-12-29.1"></script>
 <script src="billing/client/nativeFinance.js?v=2026-12-29.6"></script>
+<script src="billing/client/financeResources.js?v=2026-12-31.9"></script>
 
 </body>
 </html>
